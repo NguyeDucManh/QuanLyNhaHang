@@ -56,6 +56,7 @@ urlpatterns = [
     path("booking/availability/",availability,name="booking_availability"),
     path('management/ai/faces/accounts/<int:user_id>/',identities.employee_link,name='employee_operational_link'),
     path('work/faceid/test/',final.self_test_face,name='face_self_test'),
+    path('work/faceid/simulate/verify/',face_attendance.simulation_verify,name='face_simulation_verify'),
     path('work/faceid/quality/',ai.face_quality,name='face_self_quality'),
     path('favicon.ico',RedirectView.as_view(url='/static/ui/favicon.svg',permanent=True)),
     path('management/ai/chatbot/',final.chatbot_management,name='ai_chatbot_management'),

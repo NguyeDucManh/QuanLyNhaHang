@@ -7,7 +7,7 @@
     const config=configNode?JSON.parse(configNode.textContent):{};
     const ui=window.FaceUI;
     const video=host.querySelector('video'), status=host.querySelector('.face-status'), result=host.querySelector('[data-face-result]');
-    let stream=null,faceTime=0,faceOK=false,generation=0,busy=false;
+    let stream=null,faceTime=0,faceOK=false,generation=0,busy=false,simulatedIn=null,simulatedOut=null;
     const text=(selector,value)=>{const node=host.querySelector(selector);if(node)node.textContent=value;};
     const post=async(url,data,method='POST')=>{
       const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),60000);
@@ -37,7 +37,7 @@
       const width=Math.min(video.videoWidth*scale*.76,video.videoHeight*scale*.62);
       guide.style.width=width+'px';guide.style.height=Math.min(width*1.35,video.videoHeight*scale*.85)+'px';
     }
-    let policyFresh=!host.dataset.statusUrl;
+    let policyFresh=!host.dataset.statusUrl;let scheduleStates=new Map();
     function progress(value,total){const p=host.querySelector('[data-sample-progress]');if(p){p.max=total;p.value=value;}text('[data-sample-label]',value?`Đã thu ${value}/${total} frame`:'Chưa thu mẫu');}
     function qualityFeedback(q){
       if(!q||!Number.isFinite(q.face_width)||!Number.isFinite(q.face_height))throw new Error('API chất lượng chưa trả số đo khuôn mặt hợp lệ.');
@@ -60,11 +60,12 @@
         Object.assign(config,body.config);policyFresh=true;
         text('[data-policy-message]','Xác minh khuôn mặt và ca làm đã duyệt.');
         const select=host.querySelector('[data-schedule]'),selected=select.value;select.replaceChildren();
+        scheduleStates=new Map(body.schedules.map(item=>[String(item.id),item]));
         for(const item of body.schedules){const option=document.createElement('option');option.value=item.id;option.textContent=item.label;select.append(option);}
-        if(!body.schedules.length){const option=document.createElement('option');option.value='';option.textContent='Chưa có ca đã duyệt';select.append(option);}
+        if(!body.schedules.length){const option=document.createElement('option');option.value='';option.textContent=body.schedule_status==='OUTSIDE_WINDOW'?'Chưa tới giờ / đã ngoài giờ ca':body.schedule_reason||'Chưa có ca đã duyệt';select.append(option);}
         if([...select.options].some(o=>o.value===selected))select.value=selected;
-        text('[data-schedule-reason]',body.schedule_reason);const reason=host.querySelector('[data-schedule-reason]');if(reason)reason.dataset.code=body.schedule_status;
-        host.querySelector('[data-recognize]').disabled=busy||!body.schedules.length;
+        text('[data-next-shift]',body.next_shift?'Ca đã duyệt gần nhất: '+body.next_shift:'');text('[data-schedule-reason]',body.schedule_reason);const reason=host.querySelector('[data-schedule-reason]');if(reason)reason.dataset.code=body.schedule_status;
+        host.querySelector('[data-recognize]').disabled=busy;
       }catch(error){policyFresh=false;text('[data-schedule-reason]','Không đồng bộ được chính sách/ca làm: '+ui.message(error.message));throw error;}
       finally{ready();}
     }
@@ -80,17 +81,35 @@
     const updateFace=body=>{if(!body.success||typeof body.employee!=='string'||!body.employee_code||typeof body.similarity!=='number'||!Number.isFinite(body.similarity)||typeof body.threshold!=='number'||!Number.isFinite(body.threshold))throw new Error('Ph\u1ea3n h\u1ed3i nh\u1eadn di\u1ec7n thi\u1ebfu th\u00f4ng tin h\u1ee3p l\u1ec7. Ch\u01b0a x\u00e1c th\u1ef1c khu\u00f4n m\u1eb7t.');faceOK=true;faceTime=Date.now();faceState('ĐÃ NHẬN DIỆN','success');text('[data-face-identity]','Nhân viên: '+body.employee+' · '+body.employee_code);text('[data-face-score]','Độ tương đồng: '+Number(body.similarity).toFixed(3));text('[data-face-threshold]','Ngưỡng nhận diện: '+Number(body.threshold).toFixed(3));text('[data-face-threshold-type]','Loại ngưỡng: '+ui.label(body.threshold_type));};
     function ready(){
       if(!attendance)return;
-      const reason=!policyFresh?'Ch\u01b0a \u0111\u1ed3ng b\u1ed9 ch\u00ednh s\u00e1ch':!config.configured?'Chưa cấu hình chính sách':!host.querySelector('[data-schedule]').value?'Chưa có ca đã duyệt':busy?'Đang xử lý':(!faceOK||Date.now()-faceTime>30000)?'Chưa xác thực khuôn mặt':'Sẵn sàng chấm công';
-      host.querySelector('[data-recognize]').disabled=busy||!policyFresh||!host.querySelector('[data-schedule]').value;
-      text('[data-ready]',reason);host.querySelectorAll('[data-punch]').forEach(button=>button.disabled=reason!=='Sẵn sàng chấm công');
+      host.querySelectorAll('[data-sim-action]').forEach(button=>button.disabled=!config.simulation_enabled||busy||(button.dataset.simAction==='in'?!!simulatedIn:!simulatedIn||!!simulatedOut));
+      const reason=!policyFresh?'Ch\u01b0a \u0111\u1ed3ng b\u1ed9 ch\u00ednh s\u00e1ch':!config.configured?'Chưa cấu hình chính sách':!host.querySelector('[data-schedule]').value?(host.querySelector('[data-schedule-reason]')?.textContent||'Chưa có ca đã duyệt'):busy?'Đang xử lý':(!faceOK||Date.now()-faceTime>30000)?'Chưa xác thực khuôn mặt':'Sẵn sàng chấm công';
+      // Camera/self-verification is independent of attendance eligibility.
+      host.querySelector('[data-recognize]').disabled=busy;
+      const selected=scheduleStates.get(host.querySelector('[data-schedule]').value)||{};
+      text('[data-attendance-in]',selected.check_in_time?ui.timestamp(selected.check_in_time):'Chưa vào ca');
+      text('[data-attendance-out]',selected.check_out_time?ui.timestamp(selected.check_out_time):'Chưa ra ca');
+      text('[data-attendance-hours]',Number.isFinite(selected.worked_hours)?selected.worked_hours.toFixed(2)+' giờ':'0 giờ');
+      text('[data-ready]',selected.check_out_time?'Đã chấm công xong ca này.':reason);
+      host.querySelectorAll('[data-punch]').forEach(button=>button.disabled=reason!=='Sẵn sàng chấm công'||!(button.dataset.punch==='in'?selected.can_check_in:selected.can_check_out));
     }
     function stop(){generation++;phase('idle');progress(0,5);const box=host.querySelector('[data-detection-box]');if(box)box.hidden=true;stream?.getTracks().forEach(track=>track.stop());stream=null;video.srcObject=null;faceOK=false;text('[data-camera-label]','CAMERA ĐÃ DỪNG');faceState('CHƯA PHÁT HIỆN');ready();}
     const camera=async()=>{
       if(!navigator.mediaDevices?.getUserMedia)throw new Error('Camera cần HTTPS hoặc localhost.');
       status.textContent='Đang mở camera...';
       const token=generation;
-      if(!stream){try{const opened=await navigator.mediaDevices.getUserMedia({video:{width:640,height:480,facingMode:'user'},audio:false});if(token!==generation){opened.getTracks().forEach(track=>track.stop());throw new Error('Đã hủy mở camera.');}stream=opened;}catch(error){throw new Error(error.name==='NotAllowedError'?'Vui lòng cấp quyền camera cho trình duyệt.':error.name==='NotFoundError'?'Không tìm thấy camera.':ui.message(error.message));}}
-      video.srcObject=stream;await video.play();fitCamera();text('[data-camera-label]','● CAMERA TRỰC TIẾP');await sleep(350);
+      if(stream&&!stream.getVideoTracks().some(track=>track.readyState==='live')){stream.getTracks().forEach(track=>track.stop());stream=null;}
+      if(!stream){try{const opened=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:640},height:{ideal:480},facingMode:{ideal:'user'}},audio:false});if(token!==generation){opened.getTracks().forEach(track=>track.stop());throw new Error('Đã hủy mở camera.');}stream=opened;}catch(error){
+        const messages={NotAllowedError:'Quyền camera bị từ chối. Cho phép camera tại biểu tượng cạnh địa chỉ Edge/Chrome và trong Windows Settings > Privacy & security > Camera (cho phép desktop apps).',NotFoundError:'Không tìm thấy camera. Kiểm tra kết nối và camera trong Windows.',NotReadableError:'Camera đang bị ứng dụng khác chiếm dụng hoặc Windows chặn. Đóng Teams/Zoom/các tab camera rồi thử lại.',AbortError:'Camera bị ngắt khi khởi động. Kiểm tra thiết bị rồi thử lại.',OverconstrainedError:'Camera không hỗ trợ cấu hình video yêu cầu.',SecurityError:'Trình duyệt chặn camera. Mở bằng localhost hoặc HTTPS và kiểm tra quyền camera.'};
+        throw new Error(messages[error.name]||ui.message(error.message));
+      }}
+      video.srcObject=stream;
+      try{
+        await Promise.race([video.play(),sleep(10000).then(()=>{throw new Error('Video không phát được sau 10 giây. Kiểm tra quyền camera và thiết bị.');})]);
+        const deadline=Date.now()+10000;
+        while(video.readyState<2||!video.videoWidth||!video.videoHeight){if(token!==generation)throw new Error('Đã hủy mở camera.');if(Date.now()>deadline)throw new Error('Camera chưa cung cấp khung hình. Kiểm tra thiết bị hoặc ứng dụng đang dùng camera.');await sleep(100);}
+        if(token!==generation)throw new Error('Đã hủy mở camera.');
+        fitCamera();text('[data-camera-label]','● CAMERA TRỰC TIẾP');
+      }catch(error){stop();throw error;}
     };
     const frame=()=>{
       if(!stream||video.readyState<2||!video.videoWidth||!video.videoHeight)throw new Error('Camera ch\u01b0a c\u00f3 frame h\u1ee3p l\u1ec7. Vui l\u00f2ng ch\u1edd r\u1ed3i th\u1eed l\u1ea1i.');
@@ -121,25 +140,48 @@
     host.querySelector('[data-recognize]')?.addEventListener('click',async event=>{
       if(busy)return;busy=true;faceOK=false;faceTime=0;event.target.disabled=true;
       text('[data-face-identity]','Nhân viên: —');text('[data-face-score]','Độ tương đồng: —');text('[data-face-threshold]','Ngưỡng nhận diện: —');text('[data-face-threshold-type]','Loại ngưỡng: —');ready();
-      try{await syncStatus();if(attendance&&!host.querySelector('[data-schedule]').value)throw new Error('Chưa có ca đã duyệt trong thời gian chấm công.');const batch=await recognize();const attempt=generation;const body=await post(attendance?host.dataset.selfUrl:host.dataset.verifyUrl,batch);if(attempt!==generation)throw new Error('Camera \u0111\u00e3 d\u1eebng; kh\u00f4ng d\u00f9ng k\u1ebft qu\u1ea3 c\u0169.');updateFace(body);phase('success');show(body);status.textContent='Nhận diện thành công.';}
+      try{const batch=await recognize();const attempt=generation;const body=await post(attendance?host.dataset.selfUrl:host.dataset.verifyUrl,batch);if(attempt!==generation)throw new Error('Camera \u0111\u00e3 d\u1eebng; kh\u00f4ng d\u00f9ng k\u1ebft qu\u1ea3 c\u0169.');updateFace(body);phase('success');show(body);status.textContent='Nhận diện thành công.';if(attendance)await syncStatus().catch(()=>{});}
       catch(error){faceOK=false;faceState('XÁC THỰC CHƯA HOÀN TẤT','error');guidance(error.message);show({...error.body,error:ui.message(error.message)},true);status.textContent=ui.message(error.message);}
       finally{busy=false;phase(faceOK?'success':'idle');event.target.disabled=false;ready();}
     });
     host.querySelectorAll('[data-punch]').forEach(button=>button.addEventListener('click',async()=>{
-      if(busy||button.disabled)return;busy=true;ready();
+      if(busy||button.disabled)return;
+      const schedule=host.querySelector('[data-schedule]').value, action=button.dataset.punch;
+      busy=true;ready();
       try{
         await syncStatus();
-        if(!host.querySelector('[data-schedule]').value)throw new Error('Chưa có ca đã duyệt trong thời gian chấm công.');
+        const current=scheduleStates.get(schedule);
+        if(!(action==='in'?current?.can_check_in:current?.can_check_out)){
+          throw new Error('Ca đã chọn không còn đủ điều kiện cho thao tác này. Hãy kiểm tra lại lịch chấm công.');
+        }
         const batch=await recognize();
-        const body=await post(host.dataset.verifyUrl,{...batch,schedule:host.querySelector('[data-schedule]').value,action:button.dataset.punch});
+        const body=await post(host.dataset.verifyUrl,{...batch,schedule,action});
         if(!Number.isInteger(body.attendance_id)||body.attendance_id<=0)throw new Error('Ph\u1ea3n h\u1ed3i ch\u1ea5m c\u00f4ng thi\u1ebfu m\u00e3 k\u1ebft qu\u1ea3; ki\u1ec3m tra l\u1ecbch s\u1eed tr\u01b0\u1edbc khi th\u1eed l\u1ea1i.');
         if(!body.face)throw new Error('Máy chủ đã trả mã chấm công nhưng thiếu bằng chứng xác minh; kiểm tra lịch sử trước khi thử lại.');
         updateFace({success:true,...body.face});
-        show({...body,...body.face});status.textContent=body.message;faceOK=false;
+        show({...body,...body.face});status.textContent=body.message;await syncStatus();
       }catch(error){faceState('XÁC THỰC CHƯA HOÀN TẤT','error');guidance(error.message);show({...error.body,error:ui.message(error.message)},true);status.textContent=ui.message(error.message);faceOK=false;}
       finally{busy=false;phase('idle');ready();}
     }));
     host.querySelector('[data-schedule]')?.addEventListener('change',ready);
+    host.querySelector('[data-sim-shift]')?.addEventListener('change',()=>{simulatedIn=null;simulatedOut=null;text('[data-sim-result]','Đã xóa lượt mô phỏng; không có Attendance nào được ghi.');ready();});
+    host.querySelectorAll('[data-sim-action]').forEach(button=>button.addEventListener('click',async()=>{
+      if(!config.simulation_enabled||busy||button.disabled)return;
+      busy=true;ready();
+      try{
+        const batch=await recognize(),attempt=generation;
+        const body=await post(host.querySelector('[data-simulation]').dataset.simulationUrl,batch);
+        if(attempt!==generation)throw new Error('Camera đã dừng; không sử dụng kết quả cũ.');
+        if(body.simulation!==true||body.attendance_written!==false)throw new Error('Phản hồi mô phỏng không hợp lệ.');
+        updateFace(body);
+        const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Ho_Chi_Minh',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).map(p=>[p.type,p.value]));
+        if(button.dataset.simAction==='in')simulatedIn=new Date(`${parts.year}-${parts.month}-${parts.day}T${String(host.querySelector('[data-sim-shift]').value).padStart(2,'0')}:00:00+07:00`);
+        else simulatedOut=new Date(simulatedIn.getTime()+8*3600000);
+        text('[data-sim-result]',`MÔ PHỎNG — vào: ${ui.timestamp(simulatedIn.toISOString())}; ra: ${simulatedOut?ui.timestamp(simulatedOut.toISOString()):'chưa ra'}; ${simulatedOut?'8':'0'} giờ. Không lưu chấm công, không tính lương.`);
+        status.textContent='Đã xác minh khuôn mặt thật cho lượt mô phỏng, không ghi Attendance.';
+      }catch(error){faceOK=false;text('[data-sim-result]','MÔ PHỎNG chưa hoàn tất: '+ui.message(error.message));status.textContent=ui.message(error.message);}
+      finally{busy=false;ready();}
+    }));
     window.addEventListener('resize',()=>{if(stream)fitCamera();});
     window.addEventListener('pageshow',event=>{if(event.persisted){clearInterval(ticker);ticker=setInterval(()=>{clock();ready();},1000);syncStatus().catch(()=>{});}});
     window.addEventListener('focus',()=>{if(!busy)syncStatus().catch(()=>{});});
