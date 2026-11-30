@@ -105,6 +105,9 @@
         const messages={NotAllowedError:'Quyền camera bị từ chối. Cho phép camera tại biểu tượng cạnh địa chỉ Edge/Chrome và trong Windows Settings > Privacy & security > Camera (cho phép desktop apps).',NotFoundError:'Không tìm thấy camera. Kiểm tra kết nối và camera trong Windows.',NotReadableError:'Camera đang bị ứng dụng khác chiếm dụng hoặc Windows chặn. Đóng Teams/Zoom/các tab camera rồi thử lại.',AbortError:'Camera bị ngắt khi khởi động. Kiểm tra thiết bị rồi thử lại.',OverconstrainedError:'Camera không hỗ trợ cấu hình video yêu cầu.',SecurityError:'Trình duyệt chặn camera. Mở bằng localhost hoặc HTTPS và kiểm tra quyền camera.'};
         throw new Error(messages[error.name]||ui.message(error.message));
       }}
+      video.muted=true;
+      video.playsInline=true;
+      video.controls=false;
       if(video.srcObject!==stream)video.srcObject=stream;
       try{
         await Promise.race([video.play(),sleep(10000).then(()=>{throw new Error('Video không phát được sau 10 giây. Kiểm tra quyền camera và thiết bị.');})]);
@@ -115,6 +118,7 @@
       }catch(error){if(token===generation)stop();throw error;}
     };
     function frameSelector(token){
+      const track=stream.getVideoTracks()[0];
       const candidate=document.createElement('canvas'), best=document.createElement('canvas');
       const candidateContext=candidate.getContext('2d'), bestContext=best.getContext('2d');
       const preview=document.createElement('canvas');
@@ -127,6 +131,9 @@
         for(let index=0;index<count;index++){
           if(index)await sleep(interval);
           if(token!==generation)throw new Error('Đã hủy thu mẫu.');
+          if(video.paused||track.muted||track.readyState!=='live'){
+            throw new Error('Camera đang tạm dừng. Hãy bật lại camera. Nếu đang mở trong ứng dụng trên iPhone, hãy thử mở trang bằng Safari.');
+          }
           const width=video.videoWidth,height=video.videoHeight;
           if(video.readyState<2||!width||!height)throw new Error('Camera chưa có hình. Vui lòng thử lại.');
           if(video.currentTime===lastTime)continue;

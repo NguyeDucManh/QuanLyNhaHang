@@ -55,7 +55,9 @@ def attendance(request):
             raise ValidationError('Chấm công chỉ nhận khuôn mặt và ca làm; cập nhật lại trang để tiếp tục.')
         result, evidence = secure_punch(actor=request.user, schedule_id=int(data.get('schedule')),
             action=data.get('action'), frames=data.get('frames'), challenge_id=data.get('challenge'))
-    except (ValueError, TypeError, ValidationError) as error:
+    except ValidationError as error:
+        return JsonResponse({'error': ' '.join(error.messages)}, status=400)
+    except (ValueError, TypeError) as error:
         return JsonResponse({'error': str(error)}, status=400)
     return JsonResponse({'message': 'Đã chấm công vào ca.' if data.get('action')=='in' else 'Đã chấm công ra ca.', 'attendance_id': result.pk,
         'mode': 'FACE_ONLY', 'face': evidence['face'], 'timestamp': timezone.now().isoformat(),'check_in_time':result.check_in_time.isoformat() if result.check_in_time else None,'check_out_time':result.check_out_time.isoformat() if result.check_out_time else None,'worked_hours':float(result.working_hours)})

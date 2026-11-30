@@ -121,7 +121,10 @@ def face_quality(request):
     else: require_management(request.user)
     try:
         _,quality,_=engine().process(payload(request).get('frame'))
-    except (ValueError,ValidationError) as exc: return JsonResponse({'error':str(exc)},status=400)
+    except ValidationError as exc:
+        return JsonResponse({'error':' '.join(exc.messages)},status=400)
+    except ValueError as exc:
+        return JsonResponse({'error':str(exc)},status=400)
     return JsonResponse({'accepted':True,'quality':quality})
 
 @role_required('ADMIN','MANAGER')

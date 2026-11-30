@@ -117,3 +117,16 @@ class FaceRuntimeTests(SimpleTestCase):
                 response = face_quality(request)
         self.assertEqual(response.status_code, 503)
         self.assertEqual(json.loads(response.content)['code'], 'FACE_RUNTIME_UNAVAILABLE')
+
+    def test_quality_endpoint_returns_plain_vietnamese_feedback(self):
+        from django.core.exceptions import ValidationError
+        from .ai_phase_views import face_quality
+
+        request = RequestFactory().post('/work/faceid/quality/', '{}', content_type='application/json')
+        request.user = type('Admin', (), {'is_authenticated': True, 'is_active': True, 'is_superuser': True})()
+        message = 'Khuôn mặt thiếu sáng. Hãy hướng mặt về phía nguồn sáng.'
+        with patch('customers.ai.face.facenet_service.engine') as engine:
+            engine.return_value.process.side_effect = ValidationError(message)
+            response = face_quality(request)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(json.loads(response.content), {'error': message})
