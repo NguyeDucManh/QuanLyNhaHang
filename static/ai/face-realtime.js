@@ -72,7 +72,7 @@
     const clock=()=>text('[data-live-time]',new Intl.DateTimeFormat('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(new Date()));
     clock();let ticker=setInterval(()=>{clock();ready();},1000);
     const faceState=(label,state='pending')=>{text('[data-face-state]',label);host.querySelector('[data-face-hud]')?.setAttribute('data-state',state);host.querySelector('[data-guide]')?.classList.toggle('detected',state==='success');};
-    const guidance=message=>{const value=ui.message(message).toLocaleLowerCase('vi');text('.face-guide-caption',value.includes('quá nhỏ')?'Tiến gần camera một chút':value.includes('mờ')?'Ảnh hơi mờ':value.includes('ánh sáng')?'Ánh sáng chưa đủ':value.includes('hướng mặt')||value.includes('quay đầu')?'Giữ khuôn mặt thẳng':value.includes('không phát hiện')?'Đưa khuôn mặt vào giữa':'Xem thông báo lỗi bên dưới');};
+    const guidance=message=>{const value=ui.message(message).toLocaleLowerCase('vi');text('.face-guide-caption',value.includes('quá nhỏ')?'Tiến gần và đặt mặt vào giữa khung':value.includes('mờ')?'Giữ điện thoại ổn định và chờ camera lấy nét':value.includes('thiếu sáng')?'Hướng mặt về phía nguồn sáng':value.includes('quá sáng')?'Tránh ánh sáng chiếu trực tiếp vào mặt':value.includes('ánh sáng')?'Điều chỉnh ánh sáng trên khuôn mặt':value.includes('hướng mặt')||value.includes('quay đầu')?'Giữ khuôn mặt thẳng':value.includes('không phát hiện')?'Đưa khuôn mặt vào giữa':'Xem thông báo lỗi bên dưới');};
     const show=(body,error=false)=>{
       result.hidden=false;result.classList.toggle('error',error);result.replaceChildren();
       const title=document.createElement('h3');title.textContent=error?'XÁC THỰC CHƯA HOÀN TẤT':body.attendance_id?'CHẤM CÔNG THÀNH CÔNG':'NHẬN DIỆN THÀNH CÔNG';result.append(title);
@@ -98,29 +98,82 @@
       status.textContent='Đang mở camera...';
       const token=generation;
       if(stream&&!stream.getVideoTracks().some(track=>track.readyState==='live')){stream.getTracks().forEach(track=>track.stop());stream=null;}
-      if(!stream){try{const opened=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:640},height:{ideal:480},facingMode:{ideal:'user'}},audio:false});if(token!==generation){opened.getTracks().forEach(track=>track.stop());throw new Error('Đã hủy mở camera.');}stream=opened;}catch(error){
+      if(!stream){try{const opened=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:720},facingMode:{ideal:'user'}},audio:false});if(token!==generation){opened.getTracks().forEach(track=>track.stop());throw new Error('Đã hủy mở camera.');}stream=opened;}catch(error){
         const messages={NotAllowedError:'Quyền camera bị từ chối. Cho phép camera tại biểu tượng cạnh địa chỉ Edge/Chrome và trong Windows Settings > Privacy & security > Camera (cho phép desktop apps).',NotFoundError:'Không tìm thấy camera. Kiểm tra kết nối và camera trong Windows.',NotReadableError:'Camera đang bị ứng dụng khác chiếm dụng hoặc Windows chặn. Đóng Teams/Zoom/các tab camera rồi thử lại.',AbortError:'Camera bị ngắt khi khởi động. Kiểm tra thiết bị rồi thử lại.',OverconstrainedError:'Camera không hỗ trợ cấu hình video yêu cầu.',SecurityError:'Trình duyệt chặn camera. Mở bằng localhost hoặc HTTPS và kiểm tra quyền camera.'};
         throw new Error(messages[error.name]||ui.message(error.message));
       }}
-      video.srcObject=stream;
+      if(video.srcObject!==stream)video.srcObject=stream;
       try{
         await Promise.race([video.play(),sleep(10000).then(()=>{throw new Error('Video không phát được sau 10 giây. Kiểm tra quyền camera và thiết bị.');})]);
         const deadline=Date.now()+10000;
         while(video.readyState<2||!video.videoWidth||!video.videoHeight){if(token!==generation)throw new Error('Đã hủy mở camera.');if(Date.now()>deadline)throw new Error('Camera chưa cung cấp khung hình. Kiểm tra thiết bị hoặc ứng dụng đang dùng camera.');await sleep(100);}
         if(token!==generation)throw new Error('Đã hủy mở camera.');
         fitCamera();text('[data-camera-label]','● CAMERA TRỰC TIẾP');
-      }catch(error){stop();throw error;}
+      }catch(error){if(token===generation)stop();throw error;}
     };
-    const frame=()=>{
-      if(!stream||video.readyState<2||!video.videoWidth||!video.videoHeight)throw new Error('Camera ch\u01b0a c\u00f3 frame h\u1ee3p l\u1ec7. Vui l\u00f2ng ch\u1edd r\u1ed3i th\u1eed l\u1ea1i.');
-      const canvas=document.createElement('canvas'),scale=Math.min(1,640/Math.max(video.videoWidth,video.videoHeight));
-      canvas.width=Math.round(video.videoWidth*scale);canvas.height=Math.round(video.videoHeight*scale);
-      canvas.getContext('2d').drawImage(video,0,0,canvas.width,canvas.height);return canvas.toDataURL('image/jpeg',.85);
-    };
+    function frameSelector(token){
+      const candidate=document.createElement('canvas'), best=document.createElement('canvas');
+      const candidateContext=candidate.getContext('2d'), bestContext=best.getContext('2d');
+      const preview=document.createElement('canvas');
+      preview.width=preview.height=160;
+      const previewContext=preview.getContext('2d',{willReadFrequently:true});
+      const gray=new Float32Array(preview.width*preview.height);
+      let lastTime=-1;
+      return async(count,interval)=>{
+        let bestScore=-1;
+        for(let index=0;index<count;index++){
+          if(index)await sleep(interval);
+          if(token!==generation)throw new Error('Đã hủy thu mẫu.');
+          const width=video.videoWidth,height=video.videoHeight;
+          if(video.readyState<2||!width||!height)throw new Error('Camera chưa có hình. Vui lòng thử lại.');
+          if(video.currentTime===lastTime)continue;
+          lastTime=video.currentTime;
+          const scale=Math.min(1,960/Math.max(width,height));
+          const w=Math.round(width*scale),h=Math.round(height*scale);
+          if(candidate.width!==w||candidate.height!==h){
+            candidate.width=w;
+            candidate.height=h;
+          }
+          candidateContext.drawImage(video,0,0,w,h);
+          // Rank a central crop around the guide. The server measures the detected face.
+          const side=Math.min(w,h)*.65;
+          const size=preview.width;
+          previewContext.drawImage(candidate,(w-side)/2,(h-side)/2,side,side,0,0,size,size);
+          const pixels=previewContext.getImageData(0,0,size,size).data;
+          for(let i=0;i<gray.length;i++){
+            gray[i]=.299*pixels[4*i]+.587*pixels[4*i+1]+.114*pixels[4*i+2];
+          }
+          let sum=0,squares=0;
+          for(let y=1;y<size-1;y++){
+            for(let x=1;x<size-1;x++){
+              const i=y*size+x;
+              const edge=4*gray[i]-gray[i-1]-gray[i+1]-gray[i-size]-gray[i+size];
+              sum+=edge;
+              squares+=edge*edge;
+            }
+          }
+          const area=(size-2)**2;
+          const score=squares/area-(sum/area)**2;
+          if(score>bestScore){
+            bestScore=score;
+            if(best.width!==w||best.height!==h){
+              best.width=w;
+              best.height=h;
+            }
+            bestContext.drawImage(candidate,0,0);
+          }
+        }
+        if(bestScore<0)throw new Error('Camera chưa cập nhật hình. Vui lòng giữ camera ổn định rồi thử lại.');
+        return best.toDataURL('image/jpeg',.9);
+      };
+    }
     async function recognize(){
       phase('quality');progress(0,5);await camera();const token=generation;
       status.textContent='Đang kiểm tra vị trí khuôn mặt, ánh sáng và độ nét...';faceState('ĐANG KIỂM TRA FRAME');
-      const checked=await post(attendance?'/work/faceid/quality/':'/management/ai/faces/quality/',{frame:frame()});
+      const selectFrame=frameSelector(token);
+      await sleep(350);
+      const preview=await selectFrame(5,100);
+      const checked=await post(attendance?'/work/faceid/quality/':'/management/ai/faces/quality/',{frame:preview});
       if(token!==generation)throw new Error('Đã hủy xác thực.');
       if(checked.accepted!==true)throw new Error('Chất lượng frame chưa được máy chủ chấp nhận.');
       qualityFeedback(checked.quality);faceState('ĐÃ PHÁT HIỆN · CHƯA XÁC THỰC');
@@ -130,7 +183,9 @@
       const batch=[],count=challenge.require_liveness?25:5;progress(0,count);phase('capturing');
       for(let index=0;index<count;index++){
         if(token!==generation)throw new Error('Đã hủy thu mẫu.');
-        batch.push(frame());progress(batch.length,count);status.textContent=`Đang thu mẫu ${batch.length}/${count}...`;await sleep(240);
+        // Keep each sample in its own time window and preserve the challenge order.
+        batch.push(await selectFrame(3,80));
+        progress(batch.length,count);status.textContent=`Đang thu mẫu ${batch.length}/${count}...`;await sleep(80);
       }
       if(token!==generation)throw new Error('Đã hủy xác thực.');
       phase('verifying');status.textContent='Đã thu đủ frame. Đang chờ máy chủ xác thực...';faceState('ĐANG XÁC THỰC');

@@ -10,8 +10,7 @@ from .ai.face.runtime import FaceServiceUnavailable, asset_path, face_api
 
 
 class FaceRuntimeTests(SimpleTestCase):
-    def test_quality_reports_real_frame_relative_detection_geometry(self):
-        import numpy as np
+    def face_net_with_centered_landmarks(self):
         import threading
         from types import SimpleNamespace
         from .ai.face.facenet_service import FaceNet
@@ -24,11 +23,38 @@ class FaceRuntimeTests(SimpleTestCase):
         net=FaceNet.__new__(FaceNet);net.lock=threading.Lock()
         net.mp=SimpleNamespace(Image=lambda **kwargs:kwargs,ImageFormat=SimpleNamespace(SRGB='SRGB'))
         net.landmarker=SimpleNamespace(detect=lambda image:result)
+        return net
+
+    def test_quality_reports_real_frame_relative_detection_geometry(self):
+        import numpy as np
+        net = self.face_net_with_centered_landmarks()
         _,quality=net.analyze(np.random.default_rng(1).integers(0,256,(480,320,3),dtype=np.uint8))
         self.assertEqual((quality['frame_width'],quality['frame_height']),(320,480))
         self.assertEqual((quality['face_x'],quality['face_y']),(64,96))
         self.assertEqual((quality['face_width'],quality['face_height']),(192,288))
         self.assertEqual((quality['center_x'],quality['center_y']),(.5,.5))
+
+    def test_quality_measures_blur_and_prioritizes_lighting_feedback(self):
+        import cv2
+        import numpy as np
+        from django.core.exceptions import ValidationError
+        from .ai.face.facenet_service import MIN_FACE_BLUR
+
+        net = self.face_net_with_centered_landmarks()
+        rows, columns = np.indices((480, 320))
+        pattern = (80 + 96 * ((rows // 12 + columns // 12) % 2)).astype(np.uint8)
+        sharp = cv2.cvtColor(pattern, cv2.COLOR_GRAY2BGR)
+        blurred = cv2.GaussianBlur(sharp, (0, 0), 3)
+        self.assertGreater(net.analyze(sharp)[1]['blur'], MIN_FACE_BLUR)
+        for image, message in (
+            (blurred, 'Ảnh quá mờ'),
+            (np.full_like(sharp, 25), 'Khuôn mặt thiếu sáng'),
+            (np.full_like(sharp, 235), 'Khuôn mặt quá sáng'),
+            (sharp[:100, :100], 'Khuôn mặt quá nhỏ'),
+        ):
+            with self.subTest(message=message):
+                with self.assertRaisesMessage(ValidationError, message):
+                    net.analyze(image)
 
     def test_concurrent_initialization_loads_only_one_model(self):
         from concurrent.futures import ThreadPoolExecutor
