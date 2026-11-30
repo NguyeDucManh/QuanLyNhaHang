@@ -19,7 +19,10 @@
         if(response.redirected||response.status===401)throw new Error('Phi\u00ean \u0111\u0103ng nh\u1eadp h\u1ebft h\u1ea1n. Vui l\u00f2ng \u0111\u0103ng nh\u1eadp l\u1ea1i.');
         if(!response.ok||!body||typeof body!=='object'||Array.isArray(body)){
           const hint=response.status===403?'Quy\u1ec1n truy c\u1eadp ho\u1eb7c CSRF kh\u00f4ng h\u1ee3p l\u1ec7.':[502,504].includes(response.status)?'Render gateway l\u1ed7i ho\u1eb7c h\u1ebft th\u1eddi gian ch\u1edd.':response.status>=500?'D\u1ecbch v\u1ee5 FaceID tr\u00ean m\u00e1y ch\u1ee7 g\u1eb7p l\u1ed7i. C\u1ea7n ki\u1ec3m tra Render Logs.':'Ph\u1ea3n h\u1ed3i FaceID kh\u00f4ng h\u1ee3p l\u1ec7.';
-          const error=new Error(`${detail||hint} [HTTP ${response.status}; ${type||'unknown'}; ${url}]`);error.body=body;throw error;
+          const message=response.status===400&&typeof detail==='string'&&detail
+            ? detail
+            : `${detail||hint} [HTTP ${response.status}; ${type||'unknown'}; ${url}]`;
+          const error=new Error(message);error.body=body;throw error;
         }
         return body;
       } catch(error) {
