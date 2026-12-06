@@ -21,6 +21,7 @@ class Migration(migrations.Migration):
                 ('shift', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to='customers.shift')),
             ],
             options={
+                'db_table': 'customers_dailyshiftregistration',
                 'constraints': [models.UniqueConstraint(fields=('employee', 'shift', 'work_date'), name='unique_shift_registration')],
             },
         ),

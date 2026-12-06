@@ -22,4 +22,5 @@ class RosterShiftRegistration(models.Model):
     updated_at=models.DateTimeField(auto_now=True)
     class Meta:
         default_permissions=()
+        db_table = 'customers_shiftregistration'
         constraints=[models.UniqueConstraint(fields=['week','employee'],name='one_registration_per_employee_week')]

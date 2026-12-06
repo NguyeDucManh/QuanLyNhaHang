@@ -176,6 +176,7 @@ class ShiftRegistration(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
+        db_table = 'customers_dailyshiftregistration'
         constraints = [models.UniqueConstraint(fields=('employee', 'shift', 'work_date'), name='unique_shift_registration')]
 
 
