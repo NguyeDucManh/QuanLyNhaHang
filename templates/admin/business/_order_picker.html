@@ -1,0 +1,26 @@
+{% load static money l10n %}
+<form id="order-items" class="resource-form order-picker" method="post" action="{% url 'admin_order_item_add' order.pk %}">
+  {% csrf_token %}<h2>Thêm món</h2>
+  <label>Tìm món <input type="search" data-picker-search></label>
+  <label>Danh mục <select data-picker-category><option value="">Tất cả</option>{% regroup order_catalog|dictsort:"category_id" by category as categories %}{% for group in categories %}<option value="{{ group.grouper.pk }}">{{ group.grouper.name }}</option>{% endfor %}</select></label>
+  <fieldset class="order-picker-grid"><legend>Chọn món đang phục vụ</legend>
+    {% for dish in order_catalog %}<label data-picker-card data-category="{{ dish.category_id }}" data-name="{{ dish.name }}">
+      <input type="radio" name="menu_item" value="{{ dish.pk }}" data-price="{{ dish.price|unlocalize }}" required>
+      {% if dish.image %}<img src="{% static dish.image %}" alt="" loading="lazy">{% endif %}
+      <strong>{{ dish.name }}</strong><small>{{ dish.category.name }} · {{ dish.price|money }}</small>
+    </label>{% empty %}<p>Chưa có món đang phục vụ.</p>{% endfor %}
+  </fieldset>
+  <div><label for="order-picker-quantity">Số lượng</label>
+    <button type="button" data-picker-step="-1" aria-label="Giảm số lượng">−</button>
+    <input id="order-picker-quantity" type="number" name="quantity" min="1" max="1000" value="1" required>
+    <button type="button" data-picker-step="1" aria-label="Tăng số lượng">+</button>
+  </div>
+  {% if order_toppings %}<fieldset><legend>Topping</legend>
+    {% for top in order_toppings %}<label data-picker-topping data-dishes="{% for dish in top.menu_items.all %}{{ dish.pk }} {% endfor %}">
+      <input type="checkbox" name="toppings" value="{{ top.pk }}" data-price="{{ top.price|unlocalize }}"> {{ top.name }} · {{ top.price|money }}
+    </label>{% endfor %}
+  </fieldset>{% endif %}
+  <label>Ghi chú <input name="note" maxlength="250"></label>
+  <p data-picker-total aria-live="polite"></p>
+  <button class="primary-button" {% if not order_catalog %}disabled{% endif %}>Thêm món</button>
+</form>

@@ -1,6 +1,6 @@
 from django import forms
 from django.contrib.auth import get_user_model
-from .models import (Topping,Combo,ComboItem,Promotion,RestaurantInfo,Position,Employee,Shift,WorkSchedule,Attendance,PayrollPeriod)
+from .models import (Topping,Combo,ComboItem,RestaurantInfo,Position,Employee,Shift,WorkSchedule,Attendance,PayrollPeriod)
 from .ui_labels import LABELS,display_label
 
 def model_form(model,fields):
@@ -14,11 +14,10 @@ def model_form(model,fields):
 ToppingForm=model_form(Topping,['name','price','is_available','menu_items'])
 ComboForm=model_form(Combo,['name','description','price','is_active'])
 ComboItemForm=model_form(ComboItem,['combo','menu_item','quantity'])
-PromotionForm=model_form(Promotion,['code','name','discount_type','discount_value','min_order_amount','max_discount_amount','start_at','end_at','usage_limit','is_active'])
-RestaurantInfoForm=model_form(RestaurantInfo,['name','description','address','phone','email','opening_time','closing_time','is_active'])
+RestaurantInfoForm=model_form(RestaurantInfo,['name','description','address','phone','email','opening_time','closing_time','latitude','longitude','is_active'])
 PositionForm=model_form(Position,['name','description','is_active'])
 EmployeeForm=model_form(Employee,['user','employee_code','full_name','phone','position','hire_date','employment_status','base_salary','is_active'])
-ShiftForm=model_form(Shift,['name','start_time','end_time','required_staff','is_active'])
+ShiftForm=model_form(Shift,['name','start_time','end_time','required_staff','required_position','is_active'])
 ScheduleForm=model_form(WorkSchedule,['employee','shift','work_date','note'])
 AttendanceForm=model_form(Attendance,['work_schedule','check_in_time','check_out_time','status','note'])
 PeriodForm=model_form(PayrollPeriod,['name','start_date','end_date','standard_hours','overtime_multiplier'])

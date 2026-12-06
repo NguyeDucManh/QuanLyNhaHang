@@ -1,0 +1,12 @@
+{% load l10n %}
+<div class="v5-chart-scroller" tabindex="0" aria-label="{{ chart_label }}">
+  <div class="v5-chart" role="list">
+    {% for point in chart %}
+    <div class="v5-chart-column" role="listitem">
+      <span class="v5-chart-value">{% if point.date %}{{ point.value|floatformat:1 }}{% else %}{{ point.stock|floatformat:2 }}{% endif %}</span>
+      <div class="v5-chart-track"><span class="v5-chart-bar{% if point.predicted %} v5-chart-predicted{% endif %}" style="height:{{ point.height|unlocalize }}%"></span></div>
+      <small>{% if point.date %}{{ point.date|date:"d/m" }}{% else %}+{{ point.day }} ngày{% endif %}</small>
+    </div>
+    {% endfor %}
+  </div>
+</div>

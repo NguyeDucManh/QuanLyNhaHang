@@ -48,7 +48,7 @@ class GroupedWorkspaceTests(Module07Fixtures,TestCase):
         self.assertNotContains(r,'staff-stats');self.assertNotContains(r,'getUserMedia')
     def test_booking_tabs_are_owned(self):
         own=self.reserve();other=self.reserve(user=self.manager,time=time(21),name='Private Other Booking')
-        self.client.force_login(self.customer);r=self.client.get(reverse('customer_booking'));self.assertNotContains(r,'Private Other Booking');self.assertEqual([row['booking'].pk for row in r.context['workspace_rows']],[own.pk])
+        self.client.force_login(self.customer);r=self.client.get(reverse('customer_booking'),{'view':'mine'});self.assertNotContains(r,'Private Other Booking');self.assertEqual([row['booking'].pk for row in r.context['workspace_rows']],[own.pk])
     def test_customer_cannot_create_manager_booking(self):
         self.client.force_login(self.customer);self.assertEqual(self.client.post(reverse('admin_bookings'),{}).status_code,403)
     def test_manager_booking_uses_existing_autoassignment(self):

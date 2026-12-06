@@ -19,13 +19,42 @@ def require_owner(invoice, actor):
         raise PermissionDenied('Hóa đơn không thuộc tài khoản của bạn.')
 
 
+@transaction.atomic
+def request_cashier(order_id, *, actor):
+    from .audit_service import record
+    from .models import AuditLog
+    from .table_assignment_service import staff_table_ids
+
+    require_payment_actor(actor, 'view_order')
+    require_payment_actor(actor, 'change_order')
+    order = Order.objects.select_for_update().get(pk=order_id)
+    tables = staff_table_ids(actor)
+    if tables is not None and order.table_id not in tables:
+        raise PermissionDenied
+    from .service_dispatch import current_assignee
+    from .rbac import get_role
+    employee = getattr(actor, 'employee', None)
+    if (get_role(actor) == 'STAFF' and employee and employee.position.name.casefold() == 'phục vụ'
+            and order.created_by_id != actor.pk and current_assignee(order) != employee):
+        raise PermissionDenied
+    if order.status not in ('CONFIRMED', 'PREPARING', 'COMPLETED') or getattr(getattr(order, 'invoice', None), 'status', None) in ('PAID', 'CANCELLED'):
+        raise ValidationError('Đơn chưa thể gửi yêu cầu thanh toán.')
+    if AuditLog.objects.filter(action='CASHIER_REQUESTED', entity_type='Order', entity_id=str(order.pk)).exists():
+        return
+    record(actor=actor, action='CASHIER_REQUESTED', entity=order)
+    notify_order_changed(order.pk)
+    from asgiref.sync import async_to_sync
+    from channels.layers import get_channel_layer
+    from .realtime import PAYMENTS_GROUP
+    transaction.on_commit(lambda: async_to_sync(get_channel_layer().group_send)(
+        PAYMENTS_GROUP, {'type': 'realtime.changed', 'payload': {'type': 'payment.updated'}}), robust=True)
+
+
 @with_actor
 @transaction.atomic
 def issue_invoice(order_id, *, actor=None):
     if actor is not None:
         require_payment_actor(actor, 'add_invoice')
-        from .service_scope import require_order
-        require_order(actor,order_id)
     order=Order.objects.select_for_update().get(pk=order_id)
     if order.status!=Order.Status.COMPLETED:
         raise ValidationError('Chỉ xuất hóa đơn cho đơn đã hoàn thành.')
@@ -58,8 +87,6 @@ def issue_invoice(order_id, *, actor=None):
 def create_payment(*, invoice_id, actor, payment_method, request_key, amount=None, transaction_reference='', customer_initiated=False):
     if not customer_initiated:
         require_payment_actor(actor,'add_payment')
-        from .service_scope import require_invoice
-        require_invoice(actor,invoice_id)
     key=lock_request('payment',request_key)
     invoice=Invoice.objects.select_for_update().select_related('order').get(pk=invoice_id)
     if customer_initiated:
@@ -120,8 +147,6 @@ def confirm_payment(payment_id,*,actor,successful=True,outcome=None):
     if target not in ('SUCCEEDED','FAILED','CANCELLED'):
         raise ValidationError('Kết quả xác nhận không hợp lệ.')
     snapshot=Payment.objects.get(pk=payment_id)
-    from .service_scope import require_invoice
-    require_invoice(actor,snapshot.invoice_id)
     invoice=Invoice.objects.select_for_update().get(pk=snapshot.invoice_id)
     payment=Payment.objects.select_for_update().get(pk=payment_id)
     if payment.status!=Payment.Status.PENDING:

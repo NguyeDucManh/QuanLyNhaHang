@@ -1,0 +1,7 @@
+{% if service_dispatch_enabled %}
+<section class="qr-assignee">
+  <h2>Nhân viên phục vụ</h2>
+  {% if service_assignee %}<p>{{ service_assignee.full_name }}</p>
+  {% else %}<p>Nhà hàng đang sắp xếp nhân viên phục vụ cho quý khách.</p>{% endif %}
+</section>
+{% endif %}

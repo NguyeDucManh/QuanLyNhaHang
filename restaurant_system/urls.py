@@ -1,19 +1,22 @@
+from customers import face_attendance_views as face_only
+from customers import recipe_reference_views as references
 from django.contrib import admin
+from django.contrib.auth import views as auth_views
+from customers.password_reset import (
+    RateLimitedPasswordResetView, RestaurantPasswordResetConfirmView, RestaurantPasswordResetDoneView,
+)
 from django.urls import path
 from django.views.generic import RedirectView
 from customers import views, management_views, business_views, payment_views, module07_views as m7, ai_views
 from customers import ai_phase_views as ai
-from customers import face_attendance_views as face_attendance
+from customers import location_views as geo
 from customers import final_views as final
 from customers import employee_identity_views as identities
-from customers import table_assignment_views
-from customers.table_session_views import release_order_table
+from customers import table_assignment_views, table_qr, table_service_requests, membership_views
 
 from customers.booking_workspace import availability
 from customers import operations_views as ops
-from customers import membership_views as membership
 from customers import deposit_views as deposits
-from customers import roster_views
 from .health import health
 from django.contrib.sitemaps.views import sitemap
 from customers.seo import robots, SITEMAPS
@@ -21,9 +24,23 @@ from customers.seo import robots, SITEMAPS
 handler404 = 'restaurant_system.errors.page_not_found'
 
 urlpatterns = [
-    path('work/shift-registration/',roster_views.registration,name='shift_registration'),
-    path('management/roster/',roster_views.management,name='roster_management'),
-    path('management/orders/<int:pk>/release-table/',release_order_table,name='release_order_table'),
+    path('table-menu/<uuid:token>/', table_qr.scan, name='table_qr_scan'),
+    path('table-menu/leave/', table_qr.leave, name='table_qr_leave'),
+    path('table-menu/submit/', table_qr.submit, name='table_qr_submit'),
+    path('table-menu/service/status/', table_qr.cart_service_status, name='table_qr_service_status'),
+    path('table-menu/service/request/', table_service_requests.request_service, name='table_qr_service_request'),
+    path('management/service-requests/', table_service_requests.queue, name='table_service_queue'),
+    path('management/service-requests/<int:pk>/', table_service_requests.decide, name='table_service_decide'),
+    path('table-menu/orders/<int:pk>/', table_qr.order_status, name='table_qr_order'),
+    path('table-menu/orders/<int:pk>/support/', table_qr.request_support, name='table_qr_support'),
+    path('table-menu/confirmation/<uuid:pk>/', table_qr.confirmation, name='table_qr_confirmation'),
+    path('booking/dine-in/tables/<int:pk>/qr.png', table_qr.floor_png, name='table_qr_floor_png'),
+    path('booking/dine-in/qr-connection/', table_qr.floor_connection, name='table_qr_floor_connection'),
+    path('management/tables/<int:pk>/qr/', table_qr.manage, name='table_qr_manage'),
+    path('management/tables/<int:pk>/qr/image/', table_qr.png, name='table_qr_png'),
+    path('management/tables/<int:pk>/qr/change/', table_qr.change, name='table_qr_change'),
+    path('management/reference-recipes/',references.recipe_references,name='recipe_references'),
+    path('management/reference-recipes/<int:pk>/',references.recipe_references,name='recipe_reference_detail'),
     path('management/table-assignments/',table_assignment_views.assignments,name='table_assignments'),
     path('robots.txt', robots, name='seo_robots'),
     path('sitemap.xml', sitemap, {'sitemaps': SITEMAPS}, name='seo_sitemap'),
@@ -41,12 +58,12 @@ urlpatterns = [
     path('management/supplier-prices/',ops.prices,name='supplier_prices'),
     path('management/food-cost/',ops.food_cost,name='food_cost'),
     path('management/audit-log/',ops.audit_logs,name='audit_logs'),
-    path('management/loyalty/',membership.members,name='loyalty_management'),
+    path('management/loyalty/',membership_views.members,name='loyalty_management'),
+    path('management/loyalty/policy/',membership_views.policy,name='membership_policy'),
+    path('management/loyalty/<int:pk>/',membership_views.member_detail,name='membership_detail'),
+    path('management/invoices/<int:pk>/refund/',membership_views.refund,name='membership_refund'),
     path('management/loyalty/<int:pk>/adjust/',ops.loyalty_adjust,name='loyalty_adjust'),
     path('membership/',ops.loyalty_customer,name='loyalty_customer'),
-    path('management/membership/policy/',membership.policy,name='membership_policy'),
-    path('management/membership/<int:pk>/',membership.member_detail,name='membership_detail'),
-    path('management/invoices/<int:pk>/refund-record/',membership.refund,name='invoice_refund_record'),
     path('booking/waitlist/',ops.waitlist_customer,name='waitlist_customer'),
     path('management/waitlist/',ops.waitlist_management,name='waitlist_management'),
     path('booking/waitlist/<int:pk>/action/',ops.waitlist_action,name='waitlist_action'),
@@ -56,15 +73,17 @@ urlpatterns = [
     path("booking/availability/",availability,name="booking_availability"),
     path('management/ai/faces/accounts/<int:user_id>/',identities.employee_link,name='employee_operational_link'),
     path('work/faceid/test/',final.self_test_face,name='face_self_test'),
-    path('work/faceid/simulate/verify/',face_attendance.simulation_verify,name='face_simulation_verify'),
+    path('work/faceid/simulate/verify/',face_only.simulation_verify,name='face_simulation_verify'),
     path('work/faceid/quality/',ai.face_quality,name='face_self_quality'),
     path('favicon.ico',RedirectView.as_view(url='/static/ui/favicon.svg',permanent=True)),
     path('management/ai/chatbot/',final.chatbot_management,name='ai_chatbot_management'),
     path('management/ai/faces/<int:pk>/enrollment/',final.enrollment_page,name='face_enrollment_page'),
     path('management/ai/faces/test/',final.test_page,name='face_test_page'),
     path('management/ai/faces/test/verify/',final.test_face,name='face_test_verify'),
-    path('work/attendance/status/',face_attendance.attendance_status,name='attendance_status'),
-    path('work/attendance/verify/',face_attendance.attendance,name='secure_attendance'),
+    path('management/settings/location/',geo.settings_page,name='location_settings'),
+    path('work/location/check/',geo.check_location,name='location_check'),
+    path('work/attendance/status/',face_only.attendance_status,name='attendance_status'),
+    path('work/attendance/verify/',face_only.attendance,name='secure_attendance'),
     path('management/ai/',ai.dashboard,name='ai_dashboard'),
     path('management/ai/forecast/',ai.forecast,name='ai_forecast'),
     path('management/ai/inventory/',ai.inventory,name='ai_inventory'),
@@ -80,31 +99,37 @@ urlpatterns = [
     path('ai/chat/message/',ai.chat_message,name='ai_chat_message'),
     path('ai/chat/history/',ai.chat_history,name='ai_chat_history'),
     path('management/schedules/ai/',ai_views.ai_schedules,name='ai_schedules'),
+    path('management/schedules/calendar/', m7.schedule_calendar, name='schedule_calendar'),
+    path('management/recommendations/',ai_views.recommendation_demo,name='recommendation_demo'),
     path('recommendations/',ai_views.customer_recommendations,name='customer_recommendations'),
     path('management/module07/<str:resource>/',m7.resource_list,name='module07_list'),
     path('management/module07/<str:resource>/add/',m7.resource_edit,name='module07_add'),
     path('management/module07/<str:resource>/<int:pk>/edit/',m7.resource_edit,name='module07_edit'),
     path('management/module07/<str:resource>/<int:pk>/state/',m7.resource_state,name='module07_state'),
     path('management/payroll/',m7.payroll_list,name='payroll_list'),
+    path('management/payroll/calculate-batch/',m7.payroll_calculate_batch,name='payroll_calculate_batch'),
     path('management/orders/<int:pk>/combo/',m7.order_combo,name='order_combo'),
     path('management/payroll/calculate/',m7.payroll_calculate,name='payroll_calculate'),
     path('payroll/<int:pk>/',m7.payroll_detail,name='payroll_detail'),
     path('management/payroll/<int:pk>/state/',m7.payroll_state,name='payroll_state'),
     path('management/reports/',m7.reports,name='admin_reports'),
     path('work/',m7.my_work,name='my_work'),
+    path('work/shift-registration/',m7.shift_registration,name='shift_registration'),
     path('work/<int:pk>/punch/',m7.punch,name='attendance_punch'),
     path('combos/',m7.combos,name='customer_combos'),
     path('combos/<int:pk>/cart/',m7.combo_cart,name='combo_cart'),
     path('purchases/',m7.history,name='purchase_history'),
     path('purchases/<int:pk>/',m7.history,name='purchase_detail'),
-    path('purchases/<int:pk>/voucher/',m7.voucher,name='order_voucher'),
     path('purchases/<int:pk>/review/',m7.review_create,name='review_create'),
     path('reviews/',m7.reviews,name='reviews'),
+    path('management/restaurant-reviews/<int:pk>/visibility/', m7.restaurant_review_visibility, name='restaurant_review_visibility'),
     path('reviews/<int:pk>/visibility/',m7.review_visibility,name='review_visibility'),
     path('chat/',m7.chat,name='chat'),
     path('chat/<int:pk>/',m7.chat,name='chat_detail'),
     path('management/kitchen/', business_views.kitchen_queue, name='admin_kitchen'),
     path('management/orders/<int:pk>/send-kitchen/', business_views.order_send_kitchen, name='admin_order_send_kitchen'),
+    path('management/orders/<int:pk>/request-cashier/', business_views.order_request_cashier, name='admin_order_request_cashier'),
+    path('management/orders/<int:pk>/items/<int:item_id>/served/', business_views.order_item_served, name='admin_order_item_served'),
     path('management/orders/<int:pk>/items/<int:item_id>/kitchen/', business_views.kitchen_item_status, name='admin_kitchen_item_status'),
     path('management/menu/', business_views.menu, name='admin_menu_list'),
     path('management/categories/', business_views.categories, name='admin_categories'),
@@ -139,6 +164,11 @@ urlpatterns = [
     path("menu/", views.menu, name="customer_menu"),
     path("menu/<int:dish_id>/", views.food_detail, name="customer_food_detail"),
     path("login/", views.login_view, name="login"),
+    path("account/password/change/", views.account_password_change, name="account_password_change"),
+    path("account/password-reset/", RateLimitedPasswordResetView.as_view(), name="password_reset"),
+    path("account/password-reset/sent/", RestaurantPasswordResetDoneView.as_view(), name="password_reset_done"),
+    path("account/reset/<uidb64>/<token>/", RestaurantPasswordResetConfirmView.as_view(), name="password_reset_confirm"),
+    path("account/reset/complete/", auth_views.PasswordResetCompleteView.as_view(), name="password_reset_complete"),
     path("register/", views.register, name="register"),
     path("logout/", views.logout_view, name="logout"),
     path("staff/", views.staff_home, name="staff_home"),
@@ -147,6 +177,7 @@ urlpatterns = [
     path('invoices/<int:pk>/', payment_views.customer_invoice, name='customer_invoice_detail'),
     path('invoices/<int:pk>/payments/start/', payment_views.customer_payment_start, name='customer_payment_start'),
     path('payments/<int:pk>/report/', payment_views.customer_payment_report, name='customer_payment_report'),
+    path('payments/<int:pk>/qr-demo/', payment_views.customer_payment_qr, name='customer_payment_qr'),
     path("management/accounts/", views.account_list, name="admin_accounts"),
     path("management/accounts/<int:user_id>/edit/", views.account_edit, name="admin_account_edit"),
     path("management/areas/", management_views.areas, name="admin_areas"),
@@ -156,6 +187,7 @@ urlpatterns = [
     path("management/tables/add/", management_views.table_add, name="admin_table_add"),
     path("management/tables/<int:pk>/edit/", management_views.table_edit, name="admin_table_edit"),
     path("management/bookings/", management_views.bookings, name="admin_bookings"),
+    path("management/bookings/monitor/", management_views.booking_monitor, name="booking_monitor"),
     path("management/bookings/<int:pk>/", management_views.booking_detail, name="admin_booking_detail"),
     path("management/bookings/<int:pk>/status/", management_views.booking_status, name="admin_booking_status"),
     path("management/", views.management, name="admin_home"),
@@ -166,8 +198,9 @@ urlpatterns = [
     path("cart/<int:dish_id>/", views.update_cart, name="update_cart"),
     path("booking/", views.booking, name="customer_booking"),
     path("booking/<int:booking_id>/cancel/", views.cancel_booking, name="customer_booking_cancel"),
+    path("booking/<int:booking_id>/rebook/", views.rebook_booking, name="customer_booking_rebook"),
     path("about/", m7.about, name="customer_about"),
-    path("offers/", m7.offers, name="customer_offers"),
+    path("offers/", views.membership_overview, name="customer_offers"),
     path("django-admin/", admin.site.urls),
 ]
 

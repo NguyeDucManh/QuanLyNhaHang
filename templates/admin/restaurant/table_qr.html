@@ -1,0 +1,20 @@
+{% extends management_base %}{% load static %}
+{% block admin_title %}QR bàn {{ table.code }}{% endblock %}
+{% block admin_content %}
+<link rel="stylesheet" href="{% static 'ui/table-qr-print.css' %}">
+<div class="module-heading table-qr-actions"><div><h1>QR bàn {{ table.code }}</h1><p>{{ table.area.name }} · {{ table.capacity }} ghế</p></div><a class="view-button" href="{% url 'admin_tables' %}">Về quản lý bàn</a></div>
+{% include 'admin/restaurant/_messages.html' %}
+<section class="panel">
+  {% if qr_url %}
+    <figure class="table-qr-print"><img src="{% url 'table_qr_png' table.pk %}" width="260" alt="Mã QR bàn {{ table.code }}"><figcaption>Quét để xem thực đơn</figcaption></figure>
+    <div class="table-qr-actions"><a class="view-button" href="{% url 'table_qr_png' table.pk %}?download=1">Tải PNG</a> <button type="button" class="view-button" id="print-table-qr">In QR</button></div>
+  {% elif table.qr_token %}<p>Đặt <code>TABLE_QR_BASE_URL</code> thành địa chỉ LAN để tạo ảnh QR.</p>
+  {% else %}<p>QR đang tắt.</p>{% endif %}
+  <form method="post" action="{% url 'table_qr_change' table.pk %}" class="table-qr-actions">
+    {% csrf_token %}<p>Cấp lại hoặc vô hiệu hóa sẽ làm mã QR cũ hết hiệu lực.</p>
+    <button class="view-button" name="action" value="rotate">Cấp mã mới</button>
+    {% if table.qr_token %}<button class="view-button" name="action" value="disable">Vô hiệu hóa QR</button>{% endif %}
+  </form>
+</section>
+<script>document.getElementById('print-table-qr')?.addEventListener('click', () => window.print());</script>
+{% endblock %}

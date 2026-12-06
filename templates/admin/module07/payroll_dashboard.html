@@ -1,0 +1,42 @@
+{% extends management_base %}
+{% load static money %}
+{% block admin_title %}Bảng lương{% endblock %}
+{% block admin_content %}
+<link rel="stylesheet" href="{% static 'ui/operational-v5.css' %}">
+<section class="sr-v5">
+  <header class="v5-row"><h1>Quản lý bảng lương</h1><div class="business-actions">{% for tool in tools %}<a class="view-button" href="{{ tool.url }}">{{ tool.label }}</a>{% endfor %}</div></header>
+  <div class="v5-grid v5-four">
+    <div class="v5-tile"><span>Tổng thực nhận</span><strong>{{ indicators.net|default:0|money }}</strong></div>
+    <div class="v5-tile"><span>Nhân viên</span><strong>{{ indicators.employees }}</strong></div>
+    <div class="v5-tile"><span>Đã duyệt</span><strong>{{ indicators.approved }}</strong></div>
+    <div class="v5-tile"><span>Chờ duyệt</span><strong>{{ indicators.drafts }}</strong></div>
+  </div>
+  <form method="get" class="resource-search">
+    <label>Kỳ lương <select name="period"><option value="">Tất cả</option>{% for period in periods %}<option value="{{ period.pk }}"{% if request.GET.period == period.pk|stringformat:"s" %} selected{% endif %}>{{ period }}</option>{% endfor %}</select></label>
+    <label>Trạng thái <select name="status"><option value="">Tất cả</option><option value="DRAFT"{% if request.GET.status == 'DRAFT' %} selected{% endif %}>Nháp</option><option value="APPROVED"{% if request.GET.status == 'APPROVED' %} selected{% endif %}>Đã duyệt</option><option value="PAID"{% if request.GET.status == 'PAID' %} selected{% endif %}>Đã trả</option></select></label>
+    <button class="view-button">Lọc phiếu lương</button>
+  </form>
+  {% if batch_periods %}
+  <form method="post" action="{% url 'payroll_calculate_batch' %}" class="resource-search v5-card">
+    {% csrf_token %}
+    <label>Kỳ tính lương <select name="period" required><option value="">Chọn kỳ</option>{% for period in batch_periods %}<option value="{{ period.pk }}">{{ period }}</option>{% endfor %}</select></label>
+    <button class="view-button">Tính hàng loạt từ giờ công đã xác nhận</button>
+  </form>
+  {% endif %}
+  <section class="v5-card v5-stack">
+    <h2>Danh sách bảng lương</h2>
+    {% for row, actions in rows %}
+    <article class="v5-payroll-row">
+      <div class="v5-payroll-person"><span class="v5-avatar" aria-hidden="true">{{ row.employee.employee_code }}</span><div><strong>{{ row.employee.full_name }}</strong><p>{{ row.period }} · {{ row.working_hours }} giờ công</p>{% if row.status == "DRAFT" and row.base_salary != row.employee.base_salary %}<small class="v5-tag v5-pending">Cơ sở kỳ lương {{ row.base_salary|money }} · Hiện tại {{ row.employee.base_salary|money }}</small>{% endif %}</div></div>
+      <div><strong>{{ row.net_salary|money }}</strong> <span class="v5-tag{% if row.status == 'DRAFT' %} v5-pending{% endif %}">{{ row.get_status_display }}</span></div>
+      <div class="business-actions">{% for action in actions %}{% if action.post %}<form action="{{ action.url }}" method="post">{% csrf_token %}{% for name,value in action.data.items %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}<button class="view-button">{{ action.label }}</button></form>{% else %}<a class="view-button" href="{{ action.url }}">{{ action.label }}</a>{% endif %}{% endfor %}</div>
+    </article>
+    {% empty %}<p>Chưa có phiếu lương phù hợp.</p>{% endfor %}
+  </section>
+  {% if pagination.has_other_pages %}<nav class="v5-row" aria-label="Phân trang phiếu lương">
+    {% if pagination.has_previous %}<a href="?{{ querystring }}&amp;page={{ pagination.previous_page_number }}">Trang trước</a>{% endif %}
+    <span>{{ pagination.number }}/{{ pagination.paginator.num_pages }}</span>
+    {% if pagination.has_next %}<a href="?{{ querystring }}&amp;page={{ pagination.next_page_number }}">Trang sau</a>{% endif %}
+  </nav>{% endif %}
+</section>
+{% endblock %}

@@ -33,14 +33,14 @@ class BookingPreorderTests(TransactionTestCase):
         session=self.client.session; session['catalog_version']=CATALOG_VERSION; session['cart']=cart; session['prices']={'1':'1'}; session.save()
 
     def submit(self,**extra):
-        data={'name':'Khách','phone':'0912345678','date':self.day.isoformat(),'time':'18:00','guests':2}
+        data={'name':'Khách','phone':'0912345678','date':self.day.isoformat(),'time':'18:00','guests':2,'selected_table':self.table.pk}
         data.update(extra)
         return self.client.post('/booking/',data)
 
     def test_preview_two_items_preserves_cart_and_navigation(self):
         self.set_cart({'1':2,'2':1})
         self.client.get('/menu/'); self.client.get('/cart/')
-        response=self.client.get('/booking/')
+        response=self.client.get('/booking/?view=new')
         self.assertEqual(len(response.context['selected_food']),2)
         self.assertContains(response,self.one.name); self.assertContains(response,self.two.name)
         self.assertContains(response,'Đặt bàn &amp; đặt trước món')
@@ -48,15 +48,15 @@ class BookingPreorderTests(TransactionTestCase):
 
     def test_empty_cart_still_books_without_items(self):
         self.set_cart({})
-        self.assertContains(self.client.get('/booking/'),'Bạn chưa chọn món trước.')
+        self.assertContains(self.client.get('/booking/?view=new'),'Bạn chưa chọn món trước.')
         self.assertEqual(self.submit().status_code,302)
-        booking=Booking.objects.get(); self.assertEqual(booking.status,'PENDING_DEPOSIT')
+        booking=Booking.objects.get(); self.assertEqual(booking.status,'CONFIRMED')
         self.assertEqual(booking.food_subtotal,0); self.assertEqual(BookingItem.objects.count(),0)
 
     def test_success_snapshots_quantities_db_prices_totals_and_clears_cart(self):
         self.set_cart({'1':2,'2':3})
         self.assertEqual(self.submit(unit_price='1',line_total='1',subtotal='1',food_subtotal='1',status='CANCELLED').status_code,302)
-        booking=Booking.objects.get(); self.assertEqual(booking.status,'PENDING_DEPOSIT'); self.assertEqual(booking.table_id,self.table.pk)
+        booking=Booking.objects.get(); self.assertEqual(booking.status,'CONFIRMED'); self.assertEqual(booking.table_id,self.table.pk)
         lines={line.menu_item_id:line for line in booking.preorder_items.all()}
         self.assertEqual(len(lines),2)
         self.assertEqual((lines[1].quantity,lines[1].unit_price,lines[1].line_total,lines[1].item_name),(2,self.one.price,self.one.price*2,self.one.name))
@@ -69,13 +69,13 @@ class BookingPreorderTests(TransactionTestCase):
         old_name=self.one.name; old_price=self.one.price
         self.one.name='New Menu Name'; self.one.price=999999; self.one.save()
         item=BookingItem.objects.get(); self.assertEqual(item.item_name,old_name); self.assertEqual(item.unit_price,old_price)
-        response=self.client.get('/booking/',follow=True)
+        response=self.client.get('/booking/?view=mine&tab=history',follow=True)
         self.assertContains(response,old_name); self.assertNotContains(response,'New Menu Name')
         self.assertEqual(Booking.objects.get().food_subtotal,old_price*2)
 
     def test_no_table_keeps_cart_and_creates_no_booking_items(self):
         self.table.is_active=False; self.table.save(); self.set_cart({'1':2})
-        self.assertContains(self.submit(),'Không còn bàn phù hợp')
+        self.assertContains(self.submit(),'Bàn đã chọn không còn phù hợp')
         self.assertEqual((Booking.objects.count(),BookingItem.objects.count()),(0,0))
         self.assertEqual(self.client.session['cart'],{'1':2})
 
@@ -108,13 +108,13 @@ class BookingPreorderTests(TransactionTestCase):
         booking.refresh_from_db(); self.assertEqual(booking.status,'CANCELLED')
         self.assertEqual(booking.preorder_items.count(),1)
         self.assertEqual(booking.food_subtotal,self.one.price*2)
-        self.assertContains(self.client.get('/booking/',follow=True),self.one.name)
-        self.submit(); self.assertEqual(Booking.objects.filter(status='PENDING_DEPOSIT').get().table_id,self.table.pk)
+        self.assertContains(self.client.get('/booking/?view=mine&tab=history',follow=True),self.one.name)
+        self.submit(); self.assertEqual(Booking.objects.filter(status='CONFIRMED').get().table_id,self.table.pk)
 
     def test_other_customer_cannot_view_preorder_history_or_admin_detail(self):
         self.set_cart({'1':2}); self.submit(); booking=Booking.objects.get()
         self.client.force_login(self.other)
-        response=self.client.get('/booking/')
+        response=self.client.get('/booking/?view=mine&tab=history')
         self.assertNotContains(response,self.one.name)
         self.assertEqual(self.client.get(reverse('admin_booking_detail',args=[booking.pk])).status_code,403)
 
@@ -161,13 +161,13 @@ class BookingPreorderTests(TransactionTestCase):
     def test_reuses_cart_endpoint_and_returns_only_to_booking(self):
         self.set_cart({'1':2})
         for action,expected in [('add',{'1':3}),('decrease',{'1':2}),('remove',{})]:
-            self.assertRedirects(self.client.post('/cart/1/',{'action':action,'return_to':'booking'}),'/booking/')
+            self.assertRedirects(self.client.post('/cart/1/',{'action':action,'return_to':'booking'}),'/booking/?view=new')
             self.assertEqual(self.client.session['cart'],expected)
         self.assertRedirects(self.client.post('/cart/1/',{'action':'add','return_to':'https://example.com'}),'/cart/')
 
     def test_legacy_booking_without_food_still_renders(self):
         booking=Booking.objects.create(user=self.customer,name='Legacy',phone='0912345678',date=self.day,time=time(18),guests=2)
-        self.assertContains(self.client.get('/booking/'),'Legacy')
+        self.assertContains(self.client.get('/booking/?view=mine&tab=history'),'Legacy')
         self.client.force_login(self.manager)
         self.assertContains(self.client.get(reverse('admin_booking_detail',args=[booking.pk])),'không có món đặt trước')
 

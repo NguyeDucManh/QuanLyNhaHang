@@ -1,1 +1,15 @@
-{% extends management_base %}{% load ui_vi %}{% block admin_content %}<section class="panel">{% include 'shared/module07/payroll_content.html' %}</section>{% endblock %}
+{% extends management_base %}
+{% block admin_content %}
+<section class="panel">
+  {% include 'shared/module07/payroll_content.html' %}
+  {% if can_approve_payroll and payroll.status == 'DRAFT' and payroll.base_salary != payroll.employee.base_salary %}
+  <form class="resource-form no-print" method="post" action="{% url 'payroll_state' payroll.pk %}">
+    {% csrf_token %}
+    <label>Căn cứ xác nhận mức lương cơ sở của kỳ
+      <textarea name="salary_evidence" rows="2" maxlength="500" required></textarea>
+    </label>
+    <button class="primary-button" name="state" value="APPROVED">Duyệt phiếu theo mức lương của kỳ</button>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

@@ -20,8 +20,8 @@ PUBLIC_PAGES = {
                       'Xem thực đơn Smart Restaurant với hình ảnh, giá niêm yết và thông tin từng món. Tìm kiếm, chọn món và chuẩn bị cho bữa ăn của bạn.'),
     'customer_about': ('Thông tin nhà hàng | Smart Restaurant',
                        'Tìm hiểu Smart Restaurant, thông tin liên hệ, địa chỉ và giờ mở cửa được nhà hàng cập nhật.'),
-    'customer_offers': ('Ưu đãi đang áp dụng | Smart Restaurant',
-                        'Xem ưu đãi Smart Restaurant đang áp dụng, mã khuyến mãi và điều kiện sử dụng được nhà hàng công bố.'),
+    'loyalty_customer': ('Đặc quyền thành viên | Smart Restaurant',
+                         'Khám phá bốn hạng thành viên Smart Restaurant, ưu đãi giảm giá và các ngưỡng chi tiêu đủ điều kiện.'),
     'customer_combos': ('Combo nhà hàng | Smart Restaurant',
                         'Khám phá combo Smart Restaurant đang phục vụ, thành phần và giá niêm yết. Chọn lựa phù hợp cho bữa ăn cùng gia đình và bạn bè.'),
 }
@@ -39,6 +39,8 @@ def route(request):
 
 
 def indexable(request):
+    if route(request) == 'loyalty_customer' and getattr(request, 'user', None) and request.user.is_authenticated:
+        return False
     # Search/filter/booking/cart-context variants have a clean canonical, but no index entry.
     ignored = {'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'gclid', 'fbclid'}
     return (settings.SEO_INDEXING_ENABLED and route(request) in PUBLIC_ROUTES

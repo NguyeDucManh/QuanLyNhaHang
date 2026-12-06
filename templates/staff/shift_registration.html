@@ -1,0 +1,28 @@
+﻿{% extends 'staff/base.html' %}
+{% load static %}
+{% block breadcrumb %}Đăng ký ca{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{% static 'ui/operational-v5.css' %}">
+<section class="sr-v5">
+  <header class="v5-row"><h1>Đăng ký ca làm việc</h1><a href="{% url 'my_work' %}">Lịch của tôi</a></header>
+  <form method="get" class="v5-row"><label>Ngày <input type="date" name="date" value="{{ day|date:'Y-m-d' }}" required></label><button class="staff-button">Xem ca</button></form>
+  <div class="v5-grid">
+    {% for shift, registered, required_staff, missing, issue in rows %}
+    <article class="v5-card v5-stack">
+      <h2>{{ shift.name }}</h2>
+      <p>{{ shift.start_time|time:"H:i" }} – {{ shift.end_time|time:"H:i" }}{% if required_staff %} · Nhu cầu: {{ required_staff }} người{% endif %}</p>
+      {% if not required_staff %}<p>Ca đã đóng đăng ký cho chức vụ của bạn.</p>
+      {% elif missing %}<p class="v5-tag v5-pending">Còn thiếu {{ missing }} người{% if issue %} · {{ issue }}{% endif %}</p>
+      {% else %}<p class="v5-tag">Ca đã đủ người</p>{% endif %}
+      {% if registered or missing and not issue %}
+      <form method="post" class="v5-row">{% csrf_token %}
+        <input type="hidden" name="date" value="{{ day|date:'Y-m-d' }}"><input type="hidden" name="shift" value="{{ shift.pk }}">
+        {% if registered %}<span class="v5-tag">Đã gửi đăng ký</span><button name="action" value="withdraw">Rút đăng ký</button>
+        {% else %}<button name="action" value="join">Đăng ký</button>{% endif %}
+      </form>
+      {% endif %}
+    </article>
+    {% empty %}<p>Không có ca còn nhận đăng ký.</p>{% endfor %}
+  </div>
+</section>
+{% endblock %}

@@ -7,7 +7,7 @@ from django.core import signing
 from django.core.exceptions import ValidationError,PermissionDenied
 from django.db import transaction
 from django.utils import timezone
-from .models import Employee,Shift,WorkSchedule,Payroll,RestaurantInfo,RosterWeek,ShiftRegistration
+from .models import Employee,Shift,WorkSchedule,Payroll,RestaurantInfo,RosterWeek,RosterShiftRegistration
 from .ga_service import Problem,Seat,shift_window,run_ga,require_ga,eligible
 from .rbac import get_role
 from .audit_service import record
@@ -186,9 +186,9 @@ def save_registration(week_id,employee,availability,*,actor,delete=False):
         for day,v in availability.items():
             if not isinstance(v,dict) or set(v)!={'unavailable','shifts','priority'} or not isinstance(v.get('unavailable'),bool) or not isinstance(v.get('shifts'),list) or not all(type(s) is int for s in v['shifts']) or len(set(v['shifts']))!=len(v['shifts']) or not set(v['shifts']).issubset(valid_shifts) or type(v.get('priority')) is not int or v['priority'] not in (1,2,3):raise ValidationError('Đăng ký ngày/ca/mức ưu tiên không hợp lệ.')
             if v['unavailable'] and v['shifts']:raise ValidationError('Ngày không thể làm không được chọn ca.')
-        obj,_=ShiftRegistration.objects.update_or_create(week=week,employee=employee,defaults={'availability':availability})
+        obj,_=RosterShiftRegistration.objects.update_or_create(week=week,employee=employee,defaults={'availability':availability})
     else:
-        ShiftRegistration.objects.filter(week=week,employee=employee).delete();obj=None
+        RosterShiftRegistration.objects.filter(week=week,employee=employee).delete();obj=None
     week.revision+=1;week.save(update_fields=['revision'])
     record(action='SHIFT_REGISTRATION_REMOVED' if delete else 'SHIFT_REGISTRATION_SAVED',entity=week,actor=employee.user,after={'employee_id':employee.pk,'revision':week.revision})
     return obj

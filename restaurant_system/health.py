@@ -1,7 +1,12 @@
-"""Minimal readiness probe; do not expose configuration or database errors."""
+"""Minimal health probe and Cloudflare demo readiness."""
+from uuid import uuid4
+
+from django.conf import settings
 from django.db import connection
 from django.http import JsonResponse
 from django.views.decorators.http import require_GET
+
+INSTANCE = uuid4().hex
 
 
 @require_GET
@@ -12,4 +17,12 @@ def health(request):
             cursor.fetchone()
     except Exception:
         return JsonResponse({'status': 'unavailable'}, status=503)
-    return JsonResponse({'status': 'ok'})
+    payload = {'status': 'ok'}
+    if settings.QUICK_TUNNEL and request.GET.get('readiness') == '1':
+        payload.update(instance=INSTANCE, qr_auto_confirm=settings.TABLE_QR_AUTO_CONFIRM,
+                       service_dispatch=settings.TABLE_SERVICE_AUTO_DISPATCH,
+                       kitchen_automation=settings.KITCHEN_AUTO_COMPLETE,
+                       kitchen_seconds=settings.KITCHEN_AUTO_COMPLETE_SECONDS)
+    response = JsonResponse(payload)
+    response['Cache-Control'] = 'no-store'
+    return response

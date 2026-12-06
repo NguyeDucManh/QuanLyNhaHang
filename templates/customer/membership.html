@@ -1,0 +1,50 @@
+{% extends 'customer/base.html' %}
+{% load static money %}
+{% block title %}Đặc quyền thành viên | Smart Restaurant{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{% static 'ui/guest-experience.css' %}">
+{% spaceless %}
+<div class="guest-experience loyalty-club">
+  <nav aria-label="Đường dẫn"><a href="{% url 'customer_home' %}">Trang chủ</a> / <a href="{% url 'customer_profile' %}">Tài khoản</a> / <span aria-current="page">Đặc quyền thành viên</span></nav>
+  <header class="guest-hero"><h1>Smart Restaurant Loyalty Club</h1><p>Mỗi trải nghiệm, thêm một đặc quyền.</p></header>
+  {% if member %}<section class="loyalty-overview" aria-label="Thẻ và quyền lợi hiện tại">
+    <article class="loyalty-card" data-tier="{{ member.tier }}">
+      <div class="loyalty-brand"><img src="{% static 'ui/favicon.svg' %}" width="36" height="36" alt=""><span>Smart Restaurant<br>Loyalty Club</span></div>
+      <div class="loyalty-rank"><strong>{{ member.tier }}</strong>{% include 'customer/membership_emblem.html' with tier=member.tier only %}</div>
+      <div class="loyalty-holder"><span>{{ user.get_full_name|default:user.username }}</span><span><strong>{{ account.points_balance|default:0 }}</strong> điểm</span></div>
+    </article>
+    <article class="guest-panel">
+      <h2>Quyền lợi của bạn</h2>
+      <p>Giảm <strong>{{ member.percent|floatformat:"-2" }}%</strong> theo chính sách hạng {{ member.tier }}.</p>{% if member.benefits %}<p>{{ member.benefits }}</p>{% endif %}
+      {% if member.next_tier %}<p>Còn <strong>{{ member.remaining|money }}</strong> để lên {{ member.next_tier }}.</p>
+      <label for="loyalty-progress">Tiến độ đến {{ member.next_tier }} · {{ member.progress|floatformat:2 }}%</label>
+      <progress id="loyalty-progress" max="100" value="{{ member.progress|floatformat:'2u' }}">{{ member.progress|floatformat:2 }}%</progress>
+      {% else %}<p><strong>Bạn đã đạt hạng cao nhất.</strong></p>{% endif %}
+      <ol class="loyalty-milestones">{% for level in levels %}<li {% if level.current %}aria-current="step"{% endif %} data-reached="{{ level.reached|yesno:'yes,no' }}">{{ level.tier }}{% if level.benefits %}<p>{{ level.benefits }}</p>{% endif %}{% if member %}<small>{% if level.current %}Hiện tại{% elif level.reached %}Đã đạt{% else %}Chưa đạt{% endif %}</small>{% endif %}</li>{% endfor %}</ol>
+    </article>
+  </section>
+  <dl class="guest-metrics">
+    <div><dt>Điểm hiện có</dt><dd>{{ account.points_balance|default:0 }}</dd></div>
+    <div><dt>Tổng điểm tích lũy</dt><dd>{{ account.lifetime_points|default:0 }}</dd></div>
+    <div><dt>Chi tiêu đủ điều kiện</dt><dd>{{ member.spend|money }}</dd></div>
+    <div><dt>Đơn đủ điều kiện</dt><dd>{{ member.orders }}</dd></div>
+    <div><dt>Giảm giá hiện tại</dt><dd>{{ member.percent|floatformat:"-2" }}%</dd></div>
+    <div><dt>Hạng tiếp theo</dt><dd>{{ member.next_tier|default:'Hạng cao nhất' }}</dd></div>
+  </dl>
+  {% endif %}<section aria-labelledby="loyalty-tiers"><h2 id="loyalty-tiers">Các hạng thành viên</h2><div class="loyalty-tiers">{% for level in levels %}
+    <article class="loyalty-card" data-tier="{{ level.tier }}"><div class="loyalty-brand"><img src="{% static 'ui/favicon.svg' %}" width="36" height="36" alt=""> Smart Restaurant</div><div class="loyalty-rank"><h3>{{ level.tier }}</h3>{% include 'customer/membership_emblem.html' with tier=level.tier only %}</div>
+      <p>Chi tiêu từ {{ level.minimum|money }}<br>Giảm {{ level.percent|floatformat:"-2" }}%</p>
+      {% if level.benefits %}<p>{{ level.benefits }}</p>{% endif %}{% if member %}<small>{% if level.current %}Hạng hiện tại{% elif level.reached %}Đã đạt{% else %}Chưa đạt{% endif %}</small>{% endif %}
+    </article>{% endfor %}</div></section>
+  {% if member %}<section class="guest-panel" aria-labelledby="loyalty-history">
+    <h2 id="loyalty-history">Lịch sử tích lũy</h2>
+    <ul class="loyalty-history">{% for row, invoice in history %}<li>
+      <div><strong>{{ row.get_type_display }}</strong><br><time datetime="{{ row.created_at|date:'c' }}">{{ row.created_at|date:'d/m/Y H:i' }}</time>{% if invoice %} · <a href="{% url 'customer_invoice_detail' invoice.pk %}">{{ invoice.invoice_number }}</a>{% endif %}{% if row.note %}<p>{{ row.note }}</p>{% endif %}</div>
+      <strong class="{% if row.points < 0 %}loyalty-debit{% else %}loyalty-credit{% endif %}">{% if row.points > 0 %}+{% endif %}{{ row.points }} điểm</strong>
+    </li>{% empty %}<li>Chưa có giao dịch điểm. Khám phá thực đơn để chọn món cho lần ghé tiếp theo.</li>{% endfor %}</ul>
+    {% if pagination.has_other_pages %}<nav class="guest-actions" aria-label="Trang lịch sử">{% if pagination.has_previous %}<a href="?page={{ pagination.previous_page_number }}">Trang trước</a>{% endif %}<span>Trang {{ pagination.number }} / {{ pagination.paginator.num_pages }}</span>{% if pagination.has_next %}<a href="?page={{ pagination.next_page_number }}">Trang sau</a>{% endif %}</nav>{% endif %}
+    <div class="guest-actions"><a class="button" href="{% url 'customer_menu' %}">Khám phá thực đơn</a><a class="button button-secondary" href="{% url 'purchase_history' %}">Lịch sử đơn hàng</a><a class="button button-secondary" href="{% url 'customer_booking' %}?view=new">Đặt bàn ngay</a></div>
+  </section>{% else %}<p><a class="button" href="{% url 'login' %}?next={% url 'loyalty_customer' %}">Đăng nhập để xem quyền lợi của bạn</a></p>{% endif %}
+</div>
+{% endspaceless %}
+{% endblock %}

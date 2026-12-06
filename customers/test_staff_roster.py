@@ -10,7 +10,7 @@ from django.core.exceptions import ValidationError,PermissionDenied
 from django.db import transaction,connections
 from django.test import TestCase,Client,TransactionTestCase
 from django.utils import timezone
-from .models import Employee,Position,Shift,RestaurantInfo,WorkSchedule,Attendance,RosterWeek,ShiftRegistration,Payroll,PayrollPeriod
+from .models import Employee,Position,Shift,RestaurantInfo,WorkSchedule,Attendance,RosterWeek,RosterShiftRegistration,Payroll,PayrollPeriod
 from .rbac import assign_role
 from .roster_service import monday,preview_roster,apply_roster,save_registration,load_roster,weekly_hours
 from .attendance_status import attendance_context
@@ -104,9 +104,9 @@ class RosterTests(RosterData,TestCase):
     def test_registration_update_delete_deadline_and_cross_account(self):
         week=self.week();person=self.people[0];values=self.availability(week)
         save_registration(week.pk,person,values,actor=person.user);save_registration(week.pk,person,values,actor=person.user)
-        self.assertEqual(ShiftRegistration.objects.count(),1)
+        self.assertEqual(RosterShiftRegistration.objects.count(),1)
         with self.assertRaises(PermissionDenied):save_registration(week.pk,person,values,actor=self.people[1].user)
-        save_registration(week.pk,person,{},actor=person.user,delete=True);self.assertFalse(ShiftRegistration.objects.exists())
+        save_registration(week.pk,person,{},actor=person.user,delete=True);self.assertFalse(RosterShiftRegistration.objects.exists())
         week.registration_deadline=timezone.now()-timedelta(seconds=1);week.save()
         with self.assertRaises(ValidationError):save_registration(week.pk,person,values,actor=person.user)
     def test_locked_payroll_and_wrong_specialty_receive_no_new_schedules(self):
@@ -155,7 +155,7 @@ class RosterConcurrencyTests(RosterData,TransactionTestCase):
                 return save_registration(week.pk,person,values,actor=person.user).pk
             finally:connections.close_all()
         with ThreadPoolExecutor(max_workers=2) as pool:ids=list(pool.map(worker,range(2)))
-        self.assertEqual(ids[0],ids[1]);self.assertEqual(ShiftRegistration.objects.count(),1)
+        self.assertEqual(ids[0],ids[1]);self.assertEqual(RosterShiftRegistration.objects.count(),1)
         week.refresh_from_db();self.assertEqual(week.revision,2)
     def test_same_plan_concurrent_apply_is_idempotent(self):
         day=timezone.localdate();plan=preview_roster(day,day,self.rules);barrier=Barrier(2);admin_id=self.admin.pk

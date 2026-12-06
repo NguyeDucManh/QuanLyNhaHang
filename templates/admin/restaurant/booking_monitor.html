@@ -1,0 +1,22 @@
+{% extends management_base %}
+{% block admin_title %}Theo dõi đặt bàn{% endblock %}
+{% block admin_content %}
+<header class="module-heading">
+  <div><h1>Theo dõi đặt bàn</h1><p>{{ day|date:"l, d/m/Y" }}</p></div>
+  <a class="view-button" href="{% url 'admin_bookings' %}">Quản lý đặt bàn</a>
+</header>
+<section class="panel">
+  <form class="resource-search" method="get">
+    <label>Ngày phục vụ <input type="date" name="date" value="{{ day|date:'Y-m-d' }}"></label>
+    <label>Giờ <input type="time" name="time" value="{{ selected_time|time:'H:i' }}"></label>
+    <label>Khu vực <select name="area"><option value="">Tất cả</option>{% for area in area_rows %}<option value="{{ area.pk }}"{% if selected_area == area.pk|stringformat:'s' %} selected{% endif %}>{{ area.name }}</option>{% endfor %}</select></label>
+    <button class="view-button">Xem lịch</button>
+    <a class="view-button" href="?date={{ today|date:'Y-m-d' }}">Hôm nay</a>
+    <a class="view-button" href="?date={{ tomorrow|date:'Y-m-d' }}">Ngày mai</a>
+  </form>
+</section>
+<div data-realtime-root data-realtime-socket="/ws/management/control/" data-realtime-partial="{% url 'booking_monitor' %}">
+  <p class="realtime-status" data-realtime-status role="status">Đang kết nối trực tiếp…</p>
+  <div data-realtime-region>{% include 'admin/restaurant/_booking_monitor_content.html' %}</div>
+</div>
+{% endblock %}

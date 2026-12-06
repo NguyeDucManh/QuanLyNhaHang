@@ -1,1 +1,24 @@
-{% extends 'customer/base.html' %}{% load static money %}{% block title %}Thanh toán thành công | Smart Restaurant{% endblock %}{% block content %}<link rel="stylesheet" href="{% static 'ui/booking-deposit.css' %}"><section class="deposit-success-page"><article class="deposit-success-card"><span class="deposit-success-icon">✓</span><p class="deposit-eyebrow">SMART RESTAURANT · STRIPE TEST MODE</p><h1>Thanh toán thành công</h1><p>Đặt bàn của bạn đã được xác nhận.</p>{% include 'customer/deposit_steps.html' %}<div class="deposit-success-info"><strong>Đặt bàn #{{ booking.pk }}</strong><span>{{ booking.date|date:'d/m/Y' }} · {{ booking.time|time:'H:i' }} · {{ booking.guests }} khách</span><span>{{ booking.table.area.name }} · Bàn {{ booking.table.code }}</span><span>Tiền cọc đã thanh toán: <strong>{{ deposit.amount|money }}</strong></span><b>{{ booking.status }} · {{ booking.get_status_display }}</b></div><p class="deposit-success-note">Tiền cọc sẽ được khấu trừ một lần vào hóa đơn cuối cùng tại nhà hàng.</p><a class="deposit-cta" href="{% url 'customer_home' %}">Quay lại trang chủ →</a><a class="deposit-secondary" href="{% url 'customer_booking' %}?view=mine">Xem đặt bàn của tôi</a></article></section>{% endblock %}
+{% extends 'customer/base.html' %}
+{% load static money %}
+{% block title %}Đặt bàn thành công | Smart Restaurant{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{% static 'ui/booking-deposit.css' %}">
+{% spaceless %}
+<section class="deposit-success-page"><article class="deposit-success-card">
+  <span class="deposit-success-icon" aria-hidden="true">✓</span>
+  <h1>Đặt bàn thành công</h1><p>Smart Restaurant đã xác nhận thanh toán tiền cọc của bạn.</p>
+  {% include 'customer/deposit_steps.html' %}
+  <dl class="deposit-success-info">
+    <div><dt>Mã đặt bàn</dt><dd>#{{ booking.pk }}</dd></div>
+    <div><dt>Tên khách hàng</dt><dd>{{ booking.name }}</dd></div>
+    <div><dt>Bàn / Khu vực</dt><dd>{{ booking.table.code }} · {{ booking.table.area.name }}</dd></div>
+    <div><dt>Ngày giờ</dt><dd>{{ booking.date|date:'d/m/Y' }} · {{ booking.time|time:'H:i' }}</dd></div>
+    <div><dt>Số khách</dt><dd>{{ booking.guests }}</dd></div>
+    <div><dt>Tiền cọc</dt><dd>{{ deposit.amount|money }} · Đã thanh toán</dd></div>
+  </dl>
+  <p class="deposit-success-note">Tiền cọc sẽ được khấu trừ một lần vào hóa đơn cuối cùng tại nhà hàng.</p>
+  <a class="deposit-cta" href="{% url 'customer_booking' %}?view=mine">Xem lịch sử đặt bàn</a>
+  <a class="deposit-secondary" href="{% url 'customer_home' %}">Về trang chủ</a>
+</article></section>
+{% endspaceless %}
+{% endblock %}

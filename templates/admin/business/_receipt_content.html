@@ -1,3 +1,31 @@
-{% load money %}<div class="module-heading"><h1>BIÊN NHẬN THANH TOÁN</h1><a class="view-button" href="{% url 'admin_invoices' %}">Về hóa đơn & thanh toán</a></div>{% include "admin/restaurant/_messages.html" %}
-<section class="panel resource-form"><p>Mã giao dịch: <strong>{{ payment.payment_number }}</strong></p><p>Hóa đơn: <a href="{% url 'admin_invoice_detail' invoice.pk %}">{{ invoice.invoice_number }}</a> · {{ invoice.get_status_display }}</p><p>Đơn: <a href="{% url 'admin_order_detail' invoice.order_id %}">{{ invoice.order.order_number }}</a></p><p>Khách: {% if rbac_access.view_booking %}{{ invoice.order.customer.username|default:"Khách vãng lai" }}{% else %}Ẩn theo quyền{% endif %}</p><p>Bàn: {{ invoice.order.table.code|default:"Mang đi" }} · {{ invoice.order.table.area.name|default:"—" }}</p><p>Phương thức: {{ payment.get_payment_method_display }}</p><p>Số tiền: <strong>{{ payment.amount|money }}</strong></p><p>Tham chiếu: {{ payment.transaction_reference|default:"—" }}</p><p>Tạo: {{ payment.created_at|date:"d/m/Y H:i:s" }} · {% if payment.customer_initiated and not rbac_access.view_booking %}Ẩn theo quyền{% else %}{{ payment.created_by.username }}{% endif %}</p><p>Khách báo đã thanh toán: {{ payment.customer_confirmed_at|date:"d/m/Y H:i:s"|default:"Chưa báo" }}</p>{% if not payment.customer_initiated %}<p>Biên nhận được nhân viên ghi nhận trực tiếp; đối soát trước khi xác nhận.</p>{% endif %}<p>Trạng thái: <strong>{{ payment.get_status_display }}</strong></p><p>Người xử lý: {{ payment.confirmed_by.username|default:"—" }} · {{ payment.processed_at|date:"d/m/Y H:i:s"|default:"—" }}</p><p>Đã nhận tiền: {{ payment.paid_at|date:"d/m/Y H:i:s"|default:"—" }}</p>
-{% if can_confirm %}<form method="post" action="{% url 'admin_payment_confirm' payment.pk %}">{% csrf_token %}<input type="hidden" name="return_to" value="receipt">{% if can_succeed %}<button class="primary-button" name="outcome" value="success">Xác nhận đã nhận tiền</button>{% else %}<p>Chưa có thông báo đã thanh toán từ khách. Chưa được xác nhận thành công.</p>{% endif %}<button class="view-button" name="outcome" value="failed">Đánh dấu thất bại</button><button class="view-button" name="outcome" value="cancelled">Hủy lần thanh toán</button></form>{% endif %}<p>DEMO · Không có ngân hàng hoặc cổng thanh toán thật xác nhận tự động.</p></section>
+﻿{% load money static %}
+<link rel="stylesheet" href="{% static 'ui/operational-v5.css' %}">
+{% include "admin/restaurant/_messages.html" %}
+<section class="sr-v5">
+  <article class="v5-card v5-receipt v5-stack">
+    <header class="v5-center v5-stack">
+      <h2>SMART RESTAURANT</h2>
+      <p>Biên nhận thanh toán</p>
+      <h1 title="{{ payment.payment_number }}">BN-{{ payment.pk|stringformat:"06d" }}</h1>
+      <span class="v5-tag{% if payment.status == 'PENDING' %} v5-pending{% endif %}">{% if invoice.order.is_demo_transaction and payment.status == 'SUCCEEDED' %}Đã thanh toán mô phỏng{% else %}{{ payment.get_status_display }}{% endif %}</span>
+    </header>
+    <dl>
+      <div class="v5-field"><dt>Hóa đơn</dt><dd><a href="{% url 'admin_invoice_detail' invoice.pk %}">{{ invoice.invoice_number }}</a></dd></div>
+      <div class="v5-field"><dt>Đơn hàng</dt><dd><a href="{% url 'admin_order_detail' invoice.order_id %}">{{ invoice.order.display_number }}</a></dd></div>
+      <div class="v5-field"><dt>Khách hàng</dt><dd>{{ invoice.order.customer.username|default:"Khách vãng lai" }}</dd></div>
+      <div class="v5-field"><dt>Bàn</dt><dd>{{ invoice.order.table.code|default:"Mang đi" }}</dd></div>
+      <div class="v5-field"><dt>Ngày giao dịch</dt><dd>{{ payment.created_at|date:"d/m/Y H:i" }}</dd></div>
+      <div class="v5-field"><dt>Phương thức</dt><dd>{{ payment.get_payment_method_display }}{% if invoice.order.is_demo_transaction %} mô phỏng{% endif %}</dd></div>
+      {% if payment.processed_at %}<div class="v5-field"><dt>Người xử lý</dt><dd>{{ payment.confirmed_by.username|default:"—" }} · {{ payment.processed_at|date:"d/m/Y H:i" }}</dd></div>{% endif %}
+      {% if payment.customer_confirmed_at %}<div class="v5-field"><dt>Khách báo thanh toán</dt><dd>{{ payment.customer_confirmed_at|date:"d/m/Y H:i" }}</dd></div>{% endif %}
+    </dl>
+    <div class="v5-amount"><p>Số tiền giao dịch{% if invoice.order.is_demo_transaction %} mô phỏng{% endif %}</p><strong>{{ payment.amount|money }}</strong></div>
+    {% if invoice.order.is_demo_transaction %}<p class="v5-center">Dữ liệu trình diễn hệ thống, không phải chứng từ nhận tiền thật.</p>{% endif %}
+    {% if payment.status == 'PENDING' and not payment.customer_initiated %}<p>Biên nhận được nhân viên ghi nhận trực tiếp. Vui lòng đối soát trước khi xác nhận.</p>{% endif %}
+    <details class="no-print"><summary>Chi tiết đối soát</summary><p>{{ payment.payment_number }}</p><p>{{ payment.transaction_reference|default:"—" }}</p></details>
+    <footer class="v5-row no-print"><a class="view-button" href="{% url 'admin_invoices' %}">Về hóa đơn</a><button type="button" class="view-button" data-v5-print>In hoặc lưu PDF</button></footer>
+    <div class="no-print">
+{% if can_confirm %}<form method="post" action="{% url 'admin_payment_confirm' payment.pk %}">{% csrf_token %}<input type="hidden" name="return_to" value="receipt">{% if can_succeed %}<button class="primary-button" name="outcome" value="success">Xác nhận đã nhận tiền</button>{% else %}<p>Chưa có thông báo đã thanh toán từ khách. Chưa được xác nhận thành công.</p>{% endif %}<button class="view-button" name="outcome" value="failed">Đánh dấu thất bại</button><button class="view-button" name="outcome" value="cancelled">Hủy lần thanh toán</button></form>{% endif %}
+    </div>
+  </article>
+</section>

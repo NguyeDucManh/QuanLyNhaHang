@@ -24,52 +24,47 @@ TRANSITION_LABELS = {'CONFIRMED':'Xác nhận đơn','PREPARING':'Chuyển sang 
 ACTIVE_ORDER_STATUSES = (Order.Status.PENDING, Order.Status.CONFIRMED, Order.Status.PREPARING)
 
 
-def lock_service_order(order_id):
-    """Area -> Table -> Booking -> Order for mutations that may call transitions."""
-    snapshot=Order.objects.get(pk=order_id)
-    if snapshot.table_id:
-        from .booking_service import lock_areas
-        lock_areas()
-        RestaurantTable.objects.select_for_update().get(pk=snapshot.table_id)
-    if snapshot.booking_id:Booking.objects.select_for_update().get(pk=snapshot.booking_id)
-    order=Order.objects.select_for_update().get(pk=order_id)
-    from .table_session_service import enabled
-    if enabled() and order.table_id:
-        from .models import TableSession
-        if TableSession.objects.filter(order=order,ended_at__isnull=False).exists():raise ValidationError('Phiên bàn đã kết thúc; không gửi/chế biến thêm món.')
-    if (order.table_id,order.booking_id)!=(snapshot.table_id,snapshot.booking_id):raise ValidationError('Bàn/booking vừa thay đổi, tải lại đơn.')
-    return order
-
-
 @with_actor
 @transaction.atomic
-def create_order(*, actor, items, request_key, customer=None, table=None, order_type=Order.Type.TAKEAWAY, discount_amount=0, note=''):
+def create_order(*, actor, items, request_key, customer=None, table=None, order_type=Order.Type.TAKEAWAY, discount_amount=0, note='', open_qr_session=False):
     require_actor(actor, 'add_order')
     require_actor(actor, 'add_orderitem')
+    return _create_order(actor=actor, items=items, request_key=request_key, customer=customer, table=table,
+                         order_type=order_type, discount_amount=discount_amount, note=note, open_qr_session=open_qr_session)
+
+
+def _create_order(*, actor, items, request_key, customer, table, order_type, discount_amount=0, note='', open_qr_session=False):
     key=lock_request('order',request_key)
     existing=existing_request(Order,key,actor)
     if existing:
         return existing
-    if not items:
+    if open_qr_session:
+        from .rbac import get_role
+        if order_type != Order.Type.DINE_IN or not customer or get_role(customer) != 'CUSTOMER':
+            raise ValidationError('Chọn hình thức tại bàn và tài khoản khách để mở phục vụ QR.')
+    elif not items:
         raise ValidationError('Đơn phải có ít nhất một món.')
     if customer and not customer.is_active:
         raise ValidationError('Tài khoản khách hàng đã bị khóa.')
     if order_type not in Order.Type.values:
         raise ValidationError('Hình thức đặt món không hợp lệ.')
     if order_type==Order.Type.DINE_IN:
-        from .booking_service import lock_areas, overlaps
-        from .table_session_service import busy
-        from .service_scope import require_table
+        from .booking_service import lock_areas, overlapping_bookings
         from django.utils import timezone
-        from django.conf import settings
         lock_areas()
         table=RestaurantTable.objects.select_for_update(of=('self',)).select_related('area').filter(pk=getattr(table,'pk',None)).first()
         if not table or not table.is_active or not table.area.is_active or table.status==RestaurantTable.Status.MAINTENANCE:
             raise ValidationError('Bàn không phù hợp để tạo đơn.')
-        require_table(actor,table.pk)
-        now=timezone.now()
-        if busy(table) or overlaps(table.pk,now,now+timezone.timedelta(minutes=settings.DEFAULT_BOOKING_DURATION_MINUTES)):
-            raise ValidationError('Bàn đang sử dụng hoặc có lịch đặt giao nhau; chọn bàn khác.')
+        now = timezone.now()
+        if overlapping_bookings(now, now + timezone.timedelta(microseconds=1)).filter(table=table).exists():
+            raise ValidationError('Bàn có đặt chỗ trong khung giờ này. Mở đơn từ đặt bàn để giữ liên kết và tiền cọc.')
+        if open_qr_session:
+            from .table_assignment_service import staff_table_ids
+            scoped = staff_table_ids(actor)
+            if scoped is not None and table.pk not in scoped:
+                raise PermissionDenied('Bạn chưa được giao bàn này trong ca hiện tại.')
+            if Order.objects.filter(table=table, status__in=ACTIVE_ORDER_STATUSES).exists():
+                raise ValidationError('Bàn đang có đơn mở. Hãy sử dụng đơn hiện tại.')
     elif table is not None:
         raise ValidationError('Đơn mang đi không gán bàn.')
     requested={}
@@ -111,9 +106,6 @@ def create_order(*, actor, items, request_key, customer=None, table=None, order_
         save_validated(line)
     from .membership_service import select_discount
     select_discount(order)
-    if table:
-        from .table_session_service import start
-        start(table,order=order)
     notify_order_changed(order.pk)
     return order
 
@@ -121,13 +113,7 @@ def create_order(*, actor, items, request_key, customer=None, table=None, order_
 @with_actor
 @transaction.atomic
 def transition_order(order_id,new_status,*,actor):
-    from .service_scope import require_order
-    require_order(actor,order_id)
     require_actor(actor, 'change_order')
-    from .table_session_service import enabled
-    if enabled() and new_status!='CANCELLED':
-        from .models import TableSession
-        if TableSession.objects.filter(order_id=order_id,ended_at__isnull=False).exists():raise ValidationError('Phiên phục vụ đã kết thúc; cần quản lý đối soát đơn treo.')
     snapshot=Order.objects.get(pk=order_id)
     table=None;booking=None
     if snapshot.table_id:
@@ -136,6 +122,8 @@ def transition_order(order_id,new_status,*,actor):
         table=RestaurantTable.objects.select_for_update().get(pk=snapshot.table_id)
     if snapshot.booking_id:booking=Booking.objects.select_for_update().get(pk=snapshot.booking_id)
     order=Order.objects.select_for_update().get(pk=order_id)
+    from .rbac import require_order_scope
+    require_order_scope(order, actor)
     if order.table_id!=snapshot.table_id or order.booking_id!=snapshot.booking_id:
         raise ValidationError('Đơn vừa thay đổi bàn/booking. Vui lòng tải lại trước khi chuyển trạng thái.')
     if new_status not in TRANSITIONS.get(order.status,()):
@@ -159,9 +147,25 @@ def transition_order(order_id,new_status,*,actor):
         active = list(order.items.exclude(kitchen_status=OrderItem.KitchenStatus.CANCELLED).select_for_update().order_by('pk'))
         if not active or any(line.kitchen_status != OrderItem.KitchenStatus.READY for line in active):
             raise ValidationError('Chỉ hoàn thành đơn có ít nhất một món và tất cả món chưa hủy đã làm xong.')
+    if new_status == Order.Status.COMPLETED:
+        from .membership_service import enabled
+        if enabled():
+            recalculate_totals(order)
     order.status=new_status
     save_validated(order)
-    # COMPLETED means the order is ready for invoicing, never that guests left.
+    if new_status==Order.Status.COMPLETED:
+        if booking and booking.status==Booking.Status.CONFIRMED:
+            booking.status=Booking.Status.COMPLETED;booking.save(update_fields=['status'])
+    release_table = new_status == Order.Status.COMPLETED or (
+        new_status == Order.Status.CANCELLED and not booking
+        and order.items.filter(extras__has_key='qr_submission').exists()
+    )
+    if release_table:
+        if table and table.status==RestaurantTable.Status.OCCUPIED and not Order.objects.filter(table=table,status__in=ACTIVE_ORDER_STATUSES).exists():
+            table.status=RestaurantTable.Status.AVAILABLE;table.save(update_fields=['status'])
+    if new_status == Order.Status.CONFIRMED and order.booking_id:
+        from .service_dispatch import dispatch_order
+        dispatch_order(order.pk)
     notify_order_changed(order.pk)
     return order
 
@@ -171,11 +175,13 @@ def transition_order(order_id,new_status,*,actor):
 def open_order_from_booking(booking_id, *, actor):
     require_actor(actor, 'add_order')
     require_actor(actor, 'add_orderitem')
+    return _open_order_from_booking(booking_id, actor=actor)
+
+
+def _open_order_from_booking(booking_id, *, actor):
     # Same lock order as allocation/cancellation: Area -> Table -> Booking -> Order.
     from .booking_service import lock_areas
     areas = lock_areas()
-    from .service_scope import require_booking
-    require_booking(actor,booking_id)
     snapshot = Booking.objects.get(pk=booking_id)
     table = RestaurantTable.objects.select_for_update().get(pk=snapshot.table_id) if snapshot.table_id else None
     booking = Booking.objects.select_for_update().get(pk=booking_id)
@@ -198,13 +204,8 @@ def open_order_from_booking(booking_id, *, actor):
         raise ValidationError('Booking cần có bàn và khu vực đang phục vụ.')
     if table.capacity < booking.guests:
         raise ValidationError('Bàn không đủ sức chứa cho Booking.')
-    from .table_session_service import enabled, busy, start
-    from .models import BookingVisit
-    if enabled() and not BookingVisit.objects.filter(booking=booking,state='CHECKED_IN').exists():
-        raise ValidationError('Cần ghi nhận khách đã đến trước khi mở đơn.')
-    if enabled() and busy(table,exclude_booking=booking.pk):raise ValidationError('Bàn đang có phiên phục vụ khác chưa trả bàn.')
-    from .table_availability import blocking_orders
-    if blocking_orders(booking.start_time,booking.end_time).filter(table=table).exists():
+    if Order.objects.filter(table=table,status__in=ACTIVE_ORDER_STATUSES).filter(
+            Q(booking__isnull=True)|Q(booking__start_time__lt=booking.end_time,booking__end_time__gt=booking.start_time)).exists():
         raise ValidationError('Bàn đang có đơn phục vụ chưa hoàn thành; không mở trùng bàn.')
     order = save_validated(Order(booking=booking, customer_id=booking.user_id, table=table,
                                 order_type=Order.Type.DINE_IN, created_by=actor, note=booking.note))
@@ -213,29 +214,28 @@ def open_order_from_booking(booking_id, *, actor):
                                  source=OrderItem.Source.PREORDER, quantity=item.quantity,
                                  unit_price=item.unit_price, line_total=item.unit_price * item.quantity, extras=item.extras))
     recalculate_totals(order)
-    if booking.promotion_code:
-        from .commerce_service import apply_voucher
-        apply_voucher(order.pk,booking.promotion_code,actor=actor)
-        order.refresh_from_db()
-    start(table,booking=booking,order=order)
     notify_order_changed(order.pk)
     return order
+
+
+def confirm_qr_order(order, table):
+    """The QR service has already checked ownership and holds the table/order locks."""
+    if order.status == Order.Status.PENDING:
+        from .kitchen_service import queue_drafts
+        queue_drafts(order)
+        order.status = Order.Status.CONFIRMED
+        save_validated(order)
+    if table.status == RestaurantTable.Status.AVAILABLE:
+        table.status = RestaurantTable.Status.OCCUPIED
+        table.save(update_fields=['status'])
 
 
 def recalculate_totals(order):
     """Caller owns the Order row lock and the enclosing transaction."""
     order.subtotal = sum(order.items.exclude(kitchen_status=OrderItem.KitchenStatus.CANCELLED).values_list('line_total', flat=True), Decimal('0'))
-    voucher_discount = None
-    if order.promotion_id and order.status!='CANCELLED':
-        from .commerce_service import discount_for
-        try:
-            voucher_discount=discount_for(order.promotion_snapshot,order.subtotal)
-        except ValidationError:
-            from .membership_service import enabled
-            if not enabled() or not order.customer_id:raise
-        if voucher_discount is not None:order.discount_amount=voucher_discount
     from .membership_service import select_discount
-    select_discount(order,voucher=voucher_discount)
+    if select_discount(order):
+        return order
     if order.discount_amount > order.subtotal:
         raise ValidationError('Tạm tính mới thấp hơn giảm giá đã lưu; không thể sửa món.')
     order.total_amount = order.subtotal - order.discount_amount
@@ -244,10 +244,6 @@ def recalculate_totals(order):
 
 def active_order(order_id):
     order = Order.objects.select_for_update().get(pk=order_id)
-    from .table_session_service import enabled
-    if enabled():
-        from .models import TableSession
-        if TableSession.objects.filter(order=order,ended_at__isnull=False).exists():raise ValidationError('Phiên bàn đã kết thúc; không thêm/sửa món.')
     if order.status not in ACTIVE_ORDER_STATUSES:
         raise ValidationError('Đơn đã kết thúc; không thể thay đổi món.')
     return order
@@ -261,11 +257,19 @@ def validate_quantity(quantity):
 @with_actor
 @transaction.atomic
 def add_order_item(order_id, *, actor, menu_item_id, quantity, note='', toppings=None):
-    from .service_scope import require_order
-    require_order(actor,order_id)
     require_actor(actor, 'change_order')
     require_actor(actor, 'add_orderitem')
     order = active_order(order_id)
+    from .rbac import require_order_scope
+    require_order_scope(order, actor)
+    line = append_order_item(order, menu_item_id=menu_item_id, quantity=quantity, note=note, toppings=toppings)
+    recalculate_totals(order)
+    notify_order_changed(order.pk,line.pk)
+    return line
+
+
+def append_order_item(order, *, menu_item_id, quantity, note='', toppings=None):
+    """Add a validated draft while the caller holds the open order lock."""
     validate_quantity(quantity)
     menu = MenuItem.objects.select_for_update().select_related('category').filter(pk=menu_item_id).first()
     if not menu or not menu.is_available or not menu.category.is_active or menu.price is None:
@@ -274,21 +278,18 @@ def add_order_item(order_id, *, actor, menu_item_id, quantity, note='', toppings
     from .commerce_service import topping_snapshot
     tops=topping_snapshot(menu,[getattr(t,'pk',t) for t in (toppings or [])])
     price=menu.price+sum((Decimal(t['price']) for t in tops),Decimal(0))
-    line = save_validated(OrderItem(order=order, menu_item=menu, item_name=menu.name,
+    return save_validated(OrderItem(order=order, menu_item=menu, item_name=menu.name,
                          quantity=quantity, unit_price=price, line_total=price * quantity, note=note,extras={'toppings':tops} if tops else {}))
-    recalculate_totals(order)
-    notify_order_changed(order.pk,line.pk)
-    return line
 
 
 @with_actor
 @transaction.atomic
 def update_order_item(order_id, item_id, *, actor, quantity):
-    from .service_scope import require_order
-    require_order(actor,order_id)
     require_actor(actor, 'change_order')
     require_actor(actor, 'change_orderitem')
     order = active_order(order_id)
+    from .rbac import require_order_scope
+    require_order_scope(order, actor)
     validate_quantity(quantity)
     line = OrderItem.objects.select_for_update().filter(order=order, pk=item_id).first()
     if not line:
@@ -313,11 +314,11 @@ def update_order_item(order_id, item_id, *, actor, quantity):
 @with_actor
 @transaction.atomic
 def remove_order_item(order_id, item_id, *, actor):
-    from .service_scope import require_order
-    require_order(actor,order_id)
     require_actor(actor, 'change_order')
     require_actor(actor, 'change_orderitem')
     order = active_order(order_id)
+    from .rbac import require_order_scope
+    require_order_scope(order, actor)
     line = OrderItem.objects.select_for_update().filter(order=order, pk=item_id).first()
     if not line:
         raise ValidationError('Món không thuộc đơn hàng này.')

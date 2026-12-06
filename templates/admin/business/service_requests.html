@@ -1,0 +1,22 @@
+{% extends management_base %}
+{% load static %}
+{% block admin_title %}Yêu cầu phục vụ QR{% endblock %}
+{% block admin_content %}
+<h1>Yêu cầu phục vụ QR</h1>
+<a href="{% url 'admin_orders' %}">Quay lại đơn hàng</a>
+{% include "admin/restaurant/_messages.html" %}
+<section class="panel" data-service-queue aria-live="polite">
+  {% for ticket in service_requests %}
+  <article>
+    <h2>Bàn {{ ticket.table.code }}</h2>
+    <p>{{ ticket.customer.username }} · <time>{{ ticket.created_at|date:'d/m/Y H:i' }}</time></p>
+    <form method="post" action="{% url 'table_service_decide' ticket.pk %}">
+      {% csrf_token %}
+      <button class="view-button" name="decision" value="approve">Xác nhận mở bàn</button>
+      <button class="view-button" name="decision" value="reject">Từ chối</button>
+    </form>
+  </article>
+  {% empty %}<p>Chưa có yêu cầu chờ duyệt.</p>{% endfor %}
+</section>
+<script defer src="{% static 'ui/qr-service.js' %}"></script>
+{% endblock %}

@@ -8,6 +8,7 @@ from pathlib import Path
 import os
 import dj_database_url
 from urllib.parse import urlsplit
+import re
 from django.core.exceptions import ImproperlyConfigured
 from .environment import load_environment
 
@@ -18,9 +19,10 @@ from .environment import load_environment
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_environment(BASE_DIR / ".env")
-# Set conservative defaults before URL imports can load a native AI library.
-for _native_threads in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','NUMEXPR_NUM_THREADS'):
-    os.environ.setdefault(_native_threads,'1')
+for _native_threads in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS'):
+    os.environ.setdefault(_native_threads, '1')
+TABLE_SERVICE_LIFECYCLE_ENABLED = os.environ.get('TABLE_SERVICE_LIFECYCLE_ENABLED', '').lower() in ('true', '1', 'yes')
+
 
 
 # =========================================================
@@ -31,6 +33,12 @@ SECRET_KEY = os.environ['DJANGO_SECRET_KEY']
 
 ON_RENDER = os.environ.get('RENDER', '').lower() == 'true'
 DEBUG = os.environ.get('DJANGO_DEBUG', 'false' if ON_RENDER else 'true').lower() in ('true', '1', 'yes')
+TUNNEL_HOST = os.environ.get('DJANGO_TUNNEL_HOST', '').strip().lower()
+QUICK_TUNNEL = bool(re.fullmatch(r'[a-z0-9-]+\.trycloudflare\.com', TUNNEL_HOST))
+if TUNNEL_HOST and (DEBUG or ON_RENDER or not (
+    QUICK_TUNNEL or re.fullmatch(r'[a-z0-9-]+\.ngrok-free\.(dev|app)', TUNNEL_HOST)
+)):
+    raise ImproperlyConfigured('Local tunnel requires DEBUG=false and an exact ngrok or Cloudflare Quick Tunnel hostname.')
 if ON_RENDER and DEBUG:
     raise ImproperlyConfigured('DJANGO_DEBUG must be false on Render.')
 
@@ -41,12 +49,15 @@ if ON_RENDER:
     if os.environ.get('RENDER_EXTERNAL_HOSTNAME'):
         ALLOWED_HOSTS.append(os.environ['RENDER_EXTERNAL_HOSTNAME'])
 CSRF_TRUSTED_ORIGINS = [origin.strip() for origin in os.environ.get('DJANGO_CSRF_TRUSTED_ORIGINS', '').split(',') if origin.strip()]
+if TUNNEL_HOST:
+    ALLOWED_HOSTS.append(TUNNEL_HOST)
+    CSRF_TRUSTED_ORIGINS.append(f'https://{TUNNEL_HOST}')
 if ON_RENDER:
     CSRF_TRUSTED_ORIGINS += [f'https://{host}' for host in ALLOWED_HOSTS if host.endswith('.onrender.com')]
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https') if ON_RENDER else None
 SESSION_COOKIE_SECURE = not DEBUG
 CSRF_COOKIE_SECURE = not DEBUG
-SECURE_SSL_REDIRECT = not DEBUG
+SECURE_SSL_REDIRECT = not DEBUG and not TUNNEL_HOST
 SECURE_CONTENT_TYPE_NOSNIFF = True
 SECURE_HSTS_SECONDS = 3600 if not DEBUG else 0
 SECURE_HSTS_INCLUDE_SUBDOMAINS = False
@@ -237,7 +248,36 @@ LOGIN_URL = 'login'
 # Tạm thời email được in ra terminal khi phát triển
 # =========================================================
 
-EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
+EMAIL_HOST = os.environ.get('EMAIL_HOST', '').strip()
+EMAIL_PORT = int(os.environ.get('EMAIL_PORT', '2525'))
+EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER', '')
+EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD', '')
+EMAIL_USE_TLS = os.environ.get('EMAIL_USE_TLS', 'true').lower() == 'true'
+EMAIL_USE_SSL = os.environ.get('EMAIL_USE_SSL', 'false').lower() == 'true'
+EMAIL_TIMEOUT = float(os.environ.get('EMAIL_TIMEOUT', '10'))
+DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', 'Smart Restaurant <no-reply@smart-restaurant.test>')
+EMAIL_BACKEND = os.environ.get('EMAIL_BACKEND', '').strip() or (
+    'django.core.mail.backends.smtp.EmailBackend' if EMAIL_HOST and EMAIL_HOST_USER and EMAIL_HOST_PASSWORD
+    else 'django.core.mail.backends.console.EmailBackend'
+)
+if EMAIL_USE_TLS and EMAIL_USE_SSL:
+    raise ImproperlyConfigured('Enable either SMTP TLS or SMTP SSL.')
+PASSWORD_RESET_TIMEOUT = int(os.environ.get('PASSWORD_RESET_TIMEOUT', '900'))
+MAILTRAP_DEMO_LINK_ENABLED = not ON_RENDER and os.environ.get('MAILTRAP_DEMO_LINK_ENABLED', '').lower() == 'true'
+MAILTRAP_SANDBOX_URL = os.environ.get('MAILTRAP_SANDBOX_URL', '').strip()
+PASSWORD_RESET_ORIGIN = f'https://{TUNNEL_HOST}' if TUNNEL_HOST else (
+    'https://smart-restaurant-demo.onrender.com' if ON_RENDER
+    else f"http://127.0.0.1:{int(os.environ.get('DJANGO_LOCAL_PORT', '8000'))}"
+)
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'filters': {'reset_urls': {'()': 'restaurant_system.log_filters.HidePasswordResetLinks'}},
+    'loggers': {
+        'django.server': {'filters': ['reset_urls']},
+        'django.request': {'filters': ['reset_urls']},
+    },
+}
 
 # Customer chỉ chọn giờ bắt đầu; lịch giữ bàn mặc định 2 giờ.
 DEFAULT_BOOKING_DURATION_MINUTES = 120
@@ -249,7 +289,10 @@ DATA_UPLOAD_MAX_MEMORY_SIZE = 35 * 1024 * 1024
 # starting point, not an empirically calibrated biometric operating point.
 FACEID_DEFAULT_THRESHOLD = float(os.environ.get('FACEID_DEFAULT_THRESHOLD', '0.80'))
 TABLE_SERVICE_ASSIGNMENTS_ENABLED = os.environ.get('TABLE_SERVICE_ASSIGNMENTS_ENABLED','false').lower() in ('true','1','yes')
-TABLE_SERVICE_LIFECYCLE_ENABLED = os.environ.get('TABLE_SERVICE_LIFECYCLE_ENABLED','false').lower() in ('true','1','yes')
+TABLE_SERVICE_AUTO_DISPATCH = not ON_RENDER and os.environ.get('TABLE_SERVICE_AUTO_DISPATCH', '').lower() == 'true'
+KITCHEN_AUTO_COMPLETE = not ON_RENDER and os.environ.get('KITCHEN_AUTO_COMPLETE', '').lower() == 'true'
+KITCHEN_AUTO_COMPLETE_SECONDS = max(1, int(os.environ.get('KITCHEN_AUTO_COMPLETE_SECONDS', '15')))
+TABLE_SERVICE_POSITIONS = [name.strip() for name in os.environ.get('TABLE_SERVICE_POSITIONS', 'Phục vụ').split(',') if name.strip()]
 FACEID_REQUIRE_LIVENESS = os.environ.get('FACEID_REQUIRE_LIVENESS', 'false').lower() in ('true', '1', 'yes')
 
 # Operational policies: one source for all backend calculations.
@@ -259,15 +302,18 @@ BOOKING_HOLD_MINUTES = int(os.environ.get('BOOKING_HOLD_MINUTES', '15'))
 FOOD_COST_WARNING_PERCENT = os.environ.get('FOOD_COST_WARNING_PERCENT') or None
 
 # Stripe Test Mode only. Never use live keys in this project.
-STRIPE_SECRET_KEY = os.environ.get('STRIPE_SECRET_KEY', '')
-STRIPE_WEBHOOK_SECRET = os.environ.get('STRIPE_WEBHOOK_SECRET', '')
-STRIPE_PUBLISHABLE_KEY = os.environ.get('STRIPE_PUBLISHABLE_KEY', '')
-STRIPE_PUBLIC_BASE_URL = os.environ.get('STRIPE_PUBLIC_BASE_URL', 'http://127.0.0.1:8000').rstrip('/')
+STRIPE_SECRET_KEY = os.environ.get('STRIPE_SECRET_KEY', '').strip()
+STRIPE_WEBHOOK_SECRET = os.environ.get('STRIPE_WEBHOOK_SECRET', '').strip()
+STRIPE_PUBLISHABLE_KEY = os.environ.get('STRIPE_PUBLISHABLE_KEY', '').strip()
+STRIPE_PUBLIC_BASE_URL = os.environ.get('STRIPE_PUBLIC_BASE_URL', 'http://127.0.0.1:8000').strip().rstrip('/')
 BOOKING_DEPOSIT_REQUIRED = os.environ.get('BOOKING_DEPOSIT_REQUIRED', 'true').lower() == 'true'
+MEMBERSHIP_DISCOUNTS_ENABLED = os.environ.get('MEMBERSHIP_DISCOUNTS_ENABLED', 'false').lower() == 'true'
+TABLE_QR_BASE_URL = os.environ.get('TABLE_QR_BASE_URL', '').strip()
+TABLE_QR_PUBLIC_FLOOR = os.environ.get('TABLE_QR_PUBLIC_FLOOR', 'true' if DEBUG and not ON_RENDER else 'false').lower() == 'true'
+TABLE_QR_AUTO_CONFIRM = not ON_RENDER and os.environ.get('TABLE_QR_AUTO_CONFIRM', '').lower() == 'true'
+if TUNNEL_HOST and not QUICK_TUNNEL and TABLE_QR_BASE_URL != f'https://{TUNNEL_HOST}':
+    raise ImproperlyConfigured('TABLE_QR_BASE_URL must match the public HTTPS hostname in tunnel mode.')
 BOOKING_DEPOSIT_TYPE = os.environ.get('BOOKING_DEPOSIT_TYPE', 'FIXED')
 BOOKING_DEPOSIT_VALUE = os.environ.get('BOOKING_DEPOSIT_VALUE', '200000')
 BOOKING_DEPOSIT_MINIMUM = os.environ.get('BOOKING_DEPOSIT_MINIMUM', '200000')
 BOOKING_DEPOSIT_TIMEOUT_MINUTES = int(os.environ.get('BOOKING_DEPOSIT_TIMEOUT_MINUTES', '30'))
-
-# Enable only after the additive membership migration is approved/applied.
-MEMBERSHIP_DISCOUNTS_ENABLED = os.environ.get('MEMBERSHIP_DISCOUNTS_ENABLED', 'false').lower() == 'true'

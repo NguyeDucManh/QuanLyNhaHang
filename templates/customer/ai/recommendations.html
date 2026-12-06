@@ -1,1 +1,19 @@
-{% extends 'customer/base.html' %}{% block title %}Gợi ý dành cho bạn | Smart Restaurant{% endblock %}{% block content %}<section class="container section"><h1>Gợi ý dành cho bạn</h1><div class="dish-grid">{% for dish in dishes %}{% include 'customer/_dish.html' %}{% empty %}<p>Chưa có món đang phục vụ để gợi ý.</p>{% endfor %}</div></section>{% endblock %}
+﻿{% extends 'customer/base.html' %}
+{% load static %}
+{% block title %}Gợi ý dành cho bạn | Smart Restaurant{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{% static 'ui/operational-v5.css' %}">
+<section class="container section">
+  <div class="sr-v5">
+    <h1>Gợi ý dành cho bạn</h1>
+    <form class="v5-card v5-forecast-filters" method="get">
+      <label>Khẩu vị<select name="flavor"><option value="">Mọi khẩu vị</option>{% for key,label in flavors.items %}<option value="{{ key }}"{% if flavor == key %} selected{% endif %}>{{ label|capfirst }}</option>{% endfor %}</select></label>
+      <label>Nguyên liệu hoặc nhóm món<input name="q" maxlength="120" value="{{ query }}" placeholder="Ví dụ: hải sản, cá hồi"></label>
+      <label>Tối đa mỗi phần (đ)<input name="budget" type="number" min="0" max="999999999" value="{{ budget|default_if_none:'' }}"></label>
+      <button class="button">Tìm món</button>
+    </form>
+    <p>Gợi ý theo tên món và công thức hiện có. Nếu bạn dị ứng, hãy xác nhận với nhân viên.</p>
+    <div class="dish-grid">{% for dish in dishes %}{% include 'customer/_dish.html' %}{% empty %}<p>Chưa tìm thấy món đang phục vụ phù hợp.</p>{% endfor %}</div>
+  </div>
+</section>
+{% endblock %}

@@ -1,0 +1,7 @@
+﻿<label>Nguồn dữ liệu
+  <select name="source">
+    <option value="real"{% if source == 'real' %} selected{% endif %}>Giao dịch thực</option>
+    <option value="demo"{% if source == 'demo' %} selected{% endif %}>Giao dịch mô phỏng</option>
+    <option value="combined"{% if source == 'combined' %} selected{% endif %}>Tổng hợp</option>
+  </select>
+</label>

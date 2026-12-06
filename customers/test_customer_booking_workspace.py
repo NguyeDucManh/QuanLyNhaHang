@@ -15,14 +15,14 @@ class CustomerBookingWorkspaceTests(Module07Fixtures, TestCase):
 
     def setUp(self):
         self.client.force_login(self.customer)
-        self.data = dict(name='Khách đặt bàn', phone='0912345678', date=str(timezone.localdate()+timedelta(days=4)), time='18:00', guests='2', note='Bàn yên tĩnh')
+        self.data = dict(name='Khách đặt bàn', phone='0912345678', date=str(timezone.localdate()+timedelta(days=4)), time='18:00', guests='2', note='Bàn yên tĩnh', selected_table=str(self.table.pk))
 
     def save_draft(self, **extra):
         return self.client.post('/booking/?view=new', {**self.data, 'intent': 'menu', **extra})
 
     def test_default_is_new_without_history(self):
         self.reserve(name='Private booked name')
-        r=self.client.get('/booking/')
+        r=self.client.get('/booking/?view=new')
         self.assertEqual(r.context['booking_view'], 'new')
         self.assertContains(r, 'id="booking-form"')
         self.assertEqual(r.context['form']['name'].value(), 'Private booked name')
@@ -109,9 +109,9 @@ class CustomerBookingWorkspaceTests(Module07Fixtures, TestCase):
         self.assertIn(DRAFT_KEY,self.client.session);self.assertTrue(self.client.session['cart'])
         self.assertEqual(Booking.objects.count(),0)
 
-    def test_confirmation_requires_deposit_without_manual_payment(self):
+    def test_confirmation_has_no_deposit_checkout(self):
         r=self.client.get(self.confirm().url)
-        self.assertContains(r,'data-deposit-page');self.assertContains(r,'Thanh toán an toàn qua Stripe');self.assertNotContains(r,'CHƯA THỂ THANH TOÁN')
+        self.assertContains(r,'Mã đặt bàn');self.assertNotContains(r,'data-deposit-page');self.assertNotContains(r,'Thanh toán an toàn qua Stripe')
         self.assertNotContains(r,'id="booking-form"');self.assertNotContains(r,'id="booking-list"')
 
     def test_foreign_confirmation_is_404(self):

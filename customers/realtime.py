@@ -39,7 +39,7 @@ def order_group(order_id):
 
 
 def broadcast_order(order_id, item_id=None):
-    order=Order.objects.filter(pk=order_id).values('status','subtotal','discount_amount','total_amount').first()
+    order=Order.objects.filter(pk=order_id).values('status','subtotal','discount_amount','total_amount','customer_id').first()
     if not order:
         return
     payload={'type':'order.updated','order_id':order_id,'status':order['status'],
@@ -50,6 +50,8 @@ def broadcast_order(order_id, item_id=None):
     layer=get_channel_layer()
     async_to_sync(layer.group_send)(order_group(order_id),{'type':'realtime.changed','payload':payload})
     async_to_sync(layer.group_send)(KITCHEN_GROUP,{'type':'realtime.changed','payload':{'type':'kitchen.queue_changed','order_id':order_id}})
+    if order['customer_id']:
+        async_to_sync(layer.group_send)(f"qr.service.{order['customer_id']}", {'type': 'service.changed'})
 
 
 def notify_order_changed(order_id, item_id=None):

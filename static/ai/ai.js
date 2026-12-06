@@ -26,5 +26,25 @@
   document.getElementById('face-capture')?.addEventListener('click',async e=>{e.target.disabled=true;try{const frames=[],qualityUrl=document.getElementById('face-camera').dataset.quality;for(let attempt=0;attempt<60&&frames.length<15;attempt++){const [frame]=await capture(1,250);try{await post(qualityUrl,{frame});frames.push(frame);progress.textContent=`${frames.length}/15 frame đạt chất lượng`;}catch(error){progress.textContent=`${frames.length}/15 · ${error.message}`;}}if(frames.length<15)throw new Error('Chưa đủ frame đạt chất lượng; điều chỉnh ánh sáng và thử lại.');const result=await post(upload,{frames});progress.textContent=result.message;}catch(error){progress.textContent=error.message;}finally{e.target.disabled=false;stop();}});
   document.getElementById('face-verify')?.addEventListener('click',async e=>{e.target.disabled=true;const attendance=document.getElementById('face-attendance');try{await camera();const challenge=await post(attendance.dataset.challenge,{});progress.textContent=challenge.instruction;await sleep(2500);const frames=await capture(25,240);const result=await post(attendance.dataset.verify,{challenge:challenge.id,frames,schedule:document.getElementById('face-schedule').value,action:document.getElementById('face-action').value});progress.textContent=result.message;}catch(error){progress.textContent=error.message;}finally{e.target.disabled=false;stop();}});
   const canvas=document.getElementById('forecast-chart'),data=document.getElementById('forecast-test-data');
-  if(canvas&&data){const series=Object.values(JSON.parse(data.textContent))[0]||[],ctx=canvas.getContext('2d');if(series.length){const maximum=Math.max(1,...series.flatMap(r=>[r.actual,r.predicted]));ctx.fillStyle='#243447';ctx.font='14px sans-serif';ctx.fillText(new Intl.NumberFormat('vi-VN').format(maximum),10,20);ctx.fillText(series[0].date,50,305);ctx.fillText(series.at(-1).date,770,305);for(const [field,color] of [['actual','#2475ff'],['predicted','#ff6b0b']]){ctx.strokeStyle=color;ctx.lineWidth=2;ctx.beginPath();series.forEach((r,i)=>{const x=70+i*790/Math.max(1,series.length-1),y=280-r[field]/maximum*250;i?ctx.lineTo(x,y):ctx.moveTo(x,y);});ctx.stroke();}}}
+  if(canvas&&data){
+    const models=JSON.parse(data.textContent),series=models[canvas.dataset.model]||[],notice=document.querySelector('[data-forecast-chart-status]');
+    function drawForecast(){
+      if(!series.length){if(notice)notice.textContent='Chưa có dữ liệu biểu đồ cho mô hình được chọn.';return;}
+      const width=Math.max(240,canvas.clientWidth||900),height=width<600?240:320,ratio=window.devicePixelRatio||1;
+      canvas.width=Math.round(width*ratio);canvas.height=Math.round(height*ratio);canvas.style.height=height+'px';
+      const ctx=canvas.getContext('2d');ctx.setTransform(ratio,0,0,ratio,0,0);
+      const left=62,right=18,top=25,bottom=40,maximum=Math.max(1,...series.flatMap(r=>[r.actual,r.predicted]));
+      ctx.fillStyle='#536c5c';ctx.font='12px sans-serif';ctx.textAlign='left';
+      ctx.fillText(new Intl.NumberFormat('vi-VN',{notation:'compact',maximumFractionDigits:1}).format(maximum),2,20);
+      ctx.fillText(series[0].date,left,height-10);ctx.textAlign='right';ctx.fillText(series.at(-1).date,width-right,height-10);
+      for(const [field,color] of [['actual','#2475ff'],['predicted','#c08c32']]){
+        ctx.strokeStyle=color;ctx.lineWidth=2;ctx.beginPath();series.forEach((r,i)=>{
+          const x=left+i*(width-left-right)/Math.max(1,series.length-1),y=height-bottom-r[field]/maximum*(height-top-bottom);
+          i?ctx.lineTo(x,y):ctx.moveTo(x,y);
+        });ctx.stroke();
+      }
+      if(notice)notice.textContent='Đang hiển thị mô hình '+canvas.dataset.model+'.';
+    }
+    drawForecast();if(window.ResizeObserver)new ResizeObserver(drawForecast).observe(canvas);
+  }
 })();

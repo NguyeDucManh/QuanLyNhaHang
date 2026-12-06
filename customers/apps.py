@@ -6,5 +6,6 @@ class CustomersConfig(AppConfig):
     name = "customers"
     def ready(self):
         from . import audit_service  # noqa: F401
+        from . import service_dispatch_signals  # noqa: F401
     verbose_name = "Khách hàng"
 

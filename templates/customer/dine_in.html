@@ -1,0 +1,58 @@
+{% extends 'customer/base.html' %}
+{% load static %}
+{% block title %}Gọi món tại nhà hàng | Smart Restaurant{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{% static 'ui/guest-experience.css' %}">
+<script defer src="{% static 'ui/dine-in.js' %}"></script>
+{% spaceless %}
+<div class="guest-experience" data-dine-in data-qr-origin="{{ qr_origin }}">
+  <header class="guest-hero"><h1>Gọi món tại nhà hàng</h1><p>Khám phá không gian nhà hàng, chọn vị trí phù hợp và quét mã QR tại bàn để bắt đầu trải nghiệm.</p></header>
+  <dl class="guest-metrics"><div><dt>Tổng số bàn</dt><dd>{{ floor_total }}</dd></div>{% for state, label, count in floor_counts %}{% if state != 'maintenance' or count %}<div data-state="{{ state }}"><dt>{{ label }}</dt><dd>{{ count }}</dd></div>{% endif %}{% endfor %}</dl>
+  <section class="guest-panel" aria-labelledby="dine-floor-title">
+    <h2 id="dine-floor-title">Sơ đồ bàn</h2>
+    <p>Bố trí minh họa theo khu vực. Trạng thái được cập nhật khi mở hoặc tải lại trang.</p>
+    {% if public_qr_enabled %}{% if qr_origin %}<p class="dine-qr-note">Mã QR mở địa chỉ {{ qr_origin }}.</p>
+    {% if verify_qr_tunnel %}<p class="dine-qr-note" role="status" data-qr-connection="{% url 'table_qr_floor_connection' %}">Đang kiểm tra kết nối QR công khai…</p>{% endif %}
+    {% else %}<p class="dine-qr-note">QR chưa khả dụng. Hãy cấu hình địa chỉ LAN hoặc HTTPS mà điện thoại có thể truy cập.</p>{% endif %}{% endif %}
+    <div class="guest-filters" data-floor-filters hidden aria-label="Lọc khu vực"><button type="button" data-area-filter="all" aria-pressed="true">Tất cả</button>{% for area in floor_areas %}<button type="button" data-area-filter="{{ area.id }}" aria-pressed="false">{{ area.name }}</button>{% endfor %}</div>
+    <ul class="floor-legend" aria-label="Chú thích trạng thái">{% for state, label, count in floor_counts %}<li data-state="{{ state }}">{{ label }}</li>{% endfor %}</ul>
+    {% for area in floor_areas %}
+    <section data-floor-area="{{ area.id }}">
+      <h3>{{ area.name }}</h3>
+      <div class="dine-tables">
+        {% for table in area.tables %}<article class="dine-table" data-state="{{ table.state }}"><details>
+          <summary>
+            <span class="dine-diagram" data-capacity="{{ table.capacity }}" aria-hidden="true"><span class="dine-chairs">{% for chair in table.chairs %}<i></i>{% endfor %}</span><span class="dine-surface"></span></span>
+            <strong>{{ table.code }}</strong><span>{{ table.capacity }} ghế · {{ area.name }}</span><span class="dine-state">{{ table.label }}</span>
+          </summary>
+          <p>Hãy liên hệ nhân viên để bố trí chỗ ngồi hoặc mở phiên phục vụ tại bàn.</p>
+        </details>
+        {% if table.qr_image %}
+        <div class="dine-table-qr">
+          <img src="{{ table.qr_image }}" alt="Mã QR bàn {{ table.code }}" width="120" height="120" loading="lazy" decoding="async">
+          <a href="{{ table.qr_image }}" class="button button-secondary" data-table-qr data-code="{{ table.code }}" data-area="{{ area.name }}" data-seats="{{ table.capacity }}" aria-label="Phóng to QR bàn {{ table.code }}">Phóng to QR</a>
+        </div>
+        {% endif %}</article>{% endfor %}
+      </div>
+    </section>
+    {% empty %}<p>Hiện chưa có bàn trên sơ đồ. Vui lòng hỏi nhân viên để được hỗ trợ.</p>{% endfor %}
+  </section>
+  <section class="guest-panel" aria-labelledby="dine-qr-title">
+    <h2 id="dine-qr-title">Bạn đã có chỗ ngồi?</h2>
+    <p>Quét mã QR được dán trực tiếp trên bàn để xem thực đơn và gọi món. Không yêu cầu đặt cọc.</p>
+    <div class="guest-actions"><a class="button" href="{% url 'customer_menu' %}">Xem thực đơn</a><a class="button button-secondary" href="{% url 'customer_booking' %}">Quay lại lựa chọn dịch vụ</a></div>
+  </section>
+  {% if public_qr_enabled and qr_origin %}
+  <dialog class="dine-qr-dialog" data-table-qr-dialog aria-labelledby="dine-qr-modal-title">
+    <form method="dialog"><button class="dine-qr-close" aria-label="Đóng" autofocus>Đóng</button></form>
+    <img class="dine-qr-logo" src="{% static 'ui/favicon.svg' %}" alt="Smart Restaurant" width="44" height="44">
+    <h2 id="dine-qr-modal-title" data-qr-modal-title></h2>
+    <p data-qr-modal-details></p>
+    <img class="dine-qr-large" data-qr-modal-image alt="" width="280" height="280">
+    <p>Dùng camera điện thoại quét mã để mở thực đơn của bàn.</p>
+    <p><strong>Không cần đặt cọc.</strong> Nhân viên cần mở phiên phục vụ trước khi bạn gửi món.</p>
+  </dialog>
+  {% endif %}
+</div>
+{% endspaceless %}
+{% endblock %}

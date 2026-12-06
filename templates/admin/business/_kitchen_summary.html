@@ -1,0 +1,25 @@
+﻿{% load static %}
+<link rel="stylesheet" href="{% static 'ui/operational-v5.css' %}">
+<section class="sr-v5">
+  <header>
+    <h1>Trung tâm điều hành bếp</h1>
+    <p>{% if kitchen_auto %}Chế độ mô phỏng {{ kitchen_seconds }} giây{% else %}Chế biến thủ công{% endif %}</p>
+  </header>
+  <div class="v5-grid v5-four">
+    <div class="v5-tile"><span>Chờ chế biến</span><strong>{{ kitchen_totals.QUEUED|default:0 }}</strong></div>
+    <div class="v5-tile"><span>Đang chế biến</span><strong>{{ kitchen_totals.PREPARING|default:0 }}</strong></div>
+    <div class="v5-tile"><span>Sẵn sàng</span><strong>{{ kitchen_ready }}</strong></div>
+    <div class="v5-tile"><span>Đã phục vụ</span><strong>{{ kitchen_served }}</strong></div>
+  </div>
+</section>
+<form class="resource-search" method="get">
+  <label>Bàn <input name="table" value="{{ table_filter }}" placeholder="B03"></label>
+  <label>Ngày gửi <input name="day" type="date" value="{{ kitchen_day }}"></label>
+  <label>Trạng thái <select name="status"><option value="">Tất cả</option>
+    <option value="QUEUED" {% if status == 'QUEUED' %}selected{% endif %}>Chờ làm</option>
+    <option value="PREPARING" {% if status == 'PREPARING' %}selected{% endif %}>Đang chế biến</option>
+    <option value="READY" {% if status == 'READY' %}selected{% endif %}>Sẵn sàng</option>
+  </select></label>
+  <button class="view-button">Lọc</button>
+</form>
+

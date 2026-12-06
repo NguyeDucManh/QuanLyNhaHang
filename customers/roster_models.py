@@ -15,7 +15,7 @@ class RosterWeek(models.Model):
         constraints=[models.CheckConstraint(condition=models.Q(status__in=['OPEN','PUBLISHED']),name='roster_week_status_valid')]
 
 
-class ShiftRegistration(models.Model):
+class RosterShiftRegistration(models.Model):
     week=models.ForeignKey(RosterWeek,on_delete=models.PROTECT,related_name='registrations')
     employee=models.ForeignKey('Employee',on_delete=models.PROTECT,related_name='shift_registrations')
     availability=models.JSONField(default=dict)

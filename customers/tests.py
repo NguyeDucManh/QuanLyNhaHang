@@ -30,10 +30,10 @@ class CustomerFlowTests(SeedMenuMixin, TestCase):
         assign_role(cls.staff, "MANAGER")
 
     def test_public_pages_render(self):
-        for url in ("/", "/menu/", "/login/", "/register/", "/cart/", "/about/", "/offers/"):
+        for url in ("/", "/menu/", "/login/", "/register/", "/cart/", "/about/", "/membership/", "/reviews/"):
             with self.subTest(url=url):
                 self.assertEqual(self.client.get(url).status_code, 200)
-        self.assertContains(self.client.get("/"), "MÓN ĂN NỔI BẬT")
+        self.assertContains(self.client.get("/"), "<h2>Món ăn nổi bật</h2>", html=True)
 
     def test_login_redirects_by_role(self):
         for user, destination in ((self.customer, "/"), (self.staff, "/management/"), (self.superuser, "/management/")):
@@ -119,20 +119,20 @@ class CustomerFlowTests(SeedMenuMixin, TestCase):
 
     def test_booking_saved_and_scoped_to_customer(self):
         area = Area.objects.create(name="Booking regression fixture")
-        RestaurantTable.objects.create(area=area, code="TEST-4", capacity=4)
-        self.assertRedirects(self.client.get("/booking/"), "/login/?next=/booking/")
+        table = RestaurantTable.objects.create(area=area, code="TEST-4", capacity=4)
+        self.assertContains(self.client.get("/booking/?view=new"), "data-booking-floor")
         self.client.force_login(self.customer)
         tomorrow = timezone.localdate() + timedelta(days=1)
         response = self.client.post("/booking/", {
             "name": "Khách hàng", "phone": "0912345678", "date": tomorrow.isoformat(),
-            "time": "19:00", "guests": 4, "note": "Gần cửa sổ", "user": self.staff.pk,
+            "time": "19:00", "guests": 4, "note": "Gần cửa sổ", "user": self.staff.pk, "selected_table": table.pk,
         })
-        self.assertRedirects(response, reverse('booking_deposit',args=[Booking.objects.get().pk]))
+        self.assertEqual(response.status_code, 302)
         booking = Booking.objects.get()
         self.assertEqual(booking.user, self.customer)
         self.assertEqual(booking.guests, 4)
         self.client.force_login(self.staff)
-        self.assertEqual(list(self.client.get("/booking/").context["reservations"]), [])
+        self.assertEqual(list(self.client.get("/booking/?view=mine").context["reservations"]), [])
 
     def test_booking_rejects_past_dates_and_invalid_guests(self):
         self.client.force_login(self.customer)

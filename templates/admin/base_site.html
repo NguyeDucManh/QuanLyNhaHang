@@ -1,0 +1,3 @@
+{% extends "admin/base.html" %}{% load static i18n %}
+{% block extrastyle %}{{ block.super }}<link rel="stylesheet" href="{% static 'ui/typography.css' %}"><style>:root{--font-family-primary:var(--font-body)}</style>{% endblock %}
+{% block branding %}<div id="site-name"><a href="{% url 'admin:index' %}">{{ site_header|default:_("Django administration") }}</a></div>{% if user.is_anonymous %}{% include "admin/color_theme_toggle.html" %}{% endif %}{% endblock %}

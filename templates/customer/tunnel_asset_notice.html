@@ -1,0 +1,14 @@
+<aside id="tunnel-asset-notice" role="status" hidden>
+  <p>Giao diện chưa tải đủ. Nếu ngrok hiện trang xác nhận, hãy chọn <strong>Visit Site</strong> rồi tải lại trang này. Trên iPhone, bạn cũng có thể mở liên kết trực tiếp trong Safari.</p>
+  <button type="button">Tải lại trang</button>
+</aside>
+<script>
+(() => {
+    const notice = document.getElementById('tunnel-asset-notice');
+    notice.querySelector('button').addEventListener('click', () => location.reload());
+    window.addEventListener('load', () => {
+        const stylesheet = document.querySelector('link[rel="stylesheet"]');
+        if (stylesheet && !stylesheet.sheet) notice.hidden = false;
+    }, { once: true });
+})();
+</script>

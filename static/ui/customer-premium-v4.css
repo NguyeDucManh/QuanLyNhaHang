@@ -1,0 +1,107 @@
+.premium-dining,.premium-about,.premium-reviews { --dining-gold:#e9c47e; --dining-ink:#17382e; --dining-border:#e5dfd1; color:var(--dining-ink); font-size:16px; }
+.premium-dining .container,.premium-about,.premium-reviews { width:min(100% - 40px,1400px); max-width:1400px; }
+.premium-dining .dining-sections,.premium-about { gap:clamp(35px,4.6vw,66px); }
+.premium-dining h2,.premium-about h2,.premium-reviews h2 { font-family:Georgia,serif; font-size:clamp(26px,3vw,36px); line-height:1.17; }
+.customer-shell .premium-dining .dining-hero { background-image:linear-gradient(90deg,#102820ee 0%,#102820aa 43%,#10282015 85%),url('images/garden-restaurant-hero.webp'); }
+.premium-dining .dining-hero h1 { font-size:clamp(39px,5vw,64px); }
+.customer-shell :is(.premium-dining,.premium-about,.premium-reviews,.premium-cta) .button { min-height:44px; padding-inline:18px; font-size:15px; }
+.customer-shell .button.premium-gold { background:#e9c47e; color:#18382e; border-color:#e9c47e; }
+.customer-shell .button.premium-outline { background:#17382e70; color:#fff9eb; border:1px solid #fff9eb; }
+.premium-dining .dining-services { gap:0; background:#fffdf8; border-radius:16px; box-shadow:0 8px 35px #20382d14; padding:10px; }
+.premium-dining .dining-services a { border:0; padding:14px; border-radius:10px; }
+.premium-dining .dining-services a:hover,.premium-dining .dining-services a:focus-visible { background:#f1ede2; }
+.premium-dining .dining-services .icon { box-sizing:content-box;width:20px;height:20px;padding:10px;border-radius:50%;background:#e9efe5; }
+.premium-dining .dining-services small { display:block;font-size:13px;color:#53665e; }
+.premium-dining .dining-sections { padding-top:0; }
+.premium-dining .dining-services { margin-top:-20px;position:relative; }
+.premium-dining .home-dish { background:#fffdf8; }
+.premium-dining .home-dish button { min-width:36px;min-height:36px; }
+.premium-dining .home-dish h3 { font-size:17px; }
+.premium-dining .home-dish:hover,.premium-tile:hover { box-shadow:0 8px 26px #263b2c14; }
+.premium-combo-grid { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px; }
+.premium-tile { background:#fffdf8;border:1px solid #e5dfd1;border-radius:16px;overflow:hidden;min-width:0; }
+.premium-tile img { display:block;width:100%;aspect-ratio:16/9;object-fit:cover; }
+.premium-tile > div,.premium-quote { padding:20px; }
+.premium-tile h3 { margin:0; font-size:20px; }
+.premium-tile a { display:block;margin-top:10px; }
+.premium-membership { background:#efe5cf;border-radius:20px;padding:clamp(20px,4vw,54px); }
+.premium-member-card { background:linear-gradient(130deg,#103b30,#1b604e);color:#fffaf0;border:1px solid #c5a46d;border-radius:18px;padding:clamp(16px,3vw,30px); }
+.premium-member-card > img { vertical-align:middle;margin-right:8px; }
+.premium-member-card dl { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:22px 0 0; }
+.premium-member-card dt { font-size:13px; }
+.premium-member-card dd { margin:0;font-weight:700;color:#f4d58d;font-size:clamp(18px,3vw,32px); }
+.premium-kicker { font-weight:700;color:#67512d; }
+.premium-empty { display:flex;flex-wrap:wrap;align-items:center;gap:16px;padding:20px;background:#fffdf8;border:1px solid #e5dfd1;border-radius:16px;grid-column:1/-1; }
+.premium-empty h3,.premium-empty p { margin:0; }
+.premium-cta { background:linear-gradient(#102d23a8,#102d23e5),url('images/garden-restaurant-hero.webp') center 65%/cover;color:#fff9eb;text-align:center;border-radius:18px;padding:clamp(26px,5vw,70px) 20px; }
+.premium-cta h2 { color:inherit; }
+.premium-cta .guest-actions { justify-content:center;gap:12px; }
+.premium-about .about-gallery { grid-template-columns:1.5fr 1fr 1fr; }
+.premium-about .about-gallery img { height:clamp(100px,17vw,245px); }
+.premium-visit-grid { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px; }
+.premium-visit-grid > div { padding:16px;background:#fffdf8;border:1px solid #e5dfd1;border-radius:12px; }
+.premium-visit-grid strong,.premium-visit-grid a { display:block; }
+.premium-visit-grid p { margin:.45em 0 0;overflow-wrap:anywhere; }
+.premium-review-hero { background:#103b30;color:#fff9eb;padding:clamp(26px,5vw,64px) 0;border-bottom:3px solid #c5a46d; }
+.premium-review-hero h1 { color:inherit;font:700 clamp(32px,5vw,58px)/1.1 Georgia,serif; }
+.premium-review-hero p { font-size:16px; }
+.premium-review-tabs { display:flex;flex-wrap:wrap;gap:8px;margin-bottom:22px; }
+.premium-review-tabs a { background:#fffdf8;color:#17382e;border:1px solid #e5dfd1;border-radius:10px;padding:10px 16px;font-size:15px; }
+.premium-review-tabs a[aria-current] { background:#124d3d;color:#fff; }
+.premium-reviews .guest-review-summary { align-items:start; }
+.premium-reviews .guest-review-summary progress { accent-color:#a37a38; }
+.premium-review-filter { margin:22px 0;gap:16px; }
+.premium-reviews .premium-avatar { display:inline-grid;place-items:center;width:36px;height:36px;margin-right:8px;border-radius:50%;background:#e3eee5;color:#124d3d; }
+.premium-star-input { display:flex;gap:5px; }
+.premium-star-input label { cursor:pointer;position:relative; }
+.premium-reviews .premium-star-input input { position:absolute;opacity:0;width:100%;height:100%;margin:0; }
+.premium-star-input span { display:grid;place-items:center;min-width:40px;min-height:44px;color:#716851;font-size:28px;border:1px solid transparent;border-radius:8px; }
+.premium-star-input input:focus-visible + span { outline:2px solid #124d3d; }
+.premium-star-input label:has(input:checked) span,.premium-star-input label:has(~ label input:checked) span { color:#98621a;background:#fbefcf; }
+.premium-star-input:has(label:hover) label span { color:#716851;background:none; }
+.premium-star-input label:hover span,.premium-star-input label:has(~ label:hover) span { color:#98621a;background:#fbefcf; }
+.premium-average-stars { color:#98621a; }
+.premium-average-stars meter { width:100%; }
+#write-review { scroll-margin-top:100px; }
+.dining-footer a:hover { text-decoration:underline; text-underline-offset:4px; }
+@media(max-width:900px) { .premium-combo-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:600px) {
+  .premium-dining .container,.premium-about,.premium-reviews { width:calc(100% - 28px); }
+  .premium-dining .dining-services a { padding:9px;gap:7px; }
+  .premium-dining .dining-services .icon { padding:6px; }
+  .premium-dining .dining-services strong { font-size:14px; }
+  .premium-combo-grid { grid-template-columns:minmax(0,1fr); }
+  .premium-about .about-gallery { grid-template-columns:repeat(3,minmax(0,1fr)); }
+}
+.premium-dining .dining-hero .guest-actions,
+.premium-cta .guest-actions { display:flex;flex-wrap:wrap;gap:12px; }
+.customer-shell:has(.premium-about,.premium-reviews) .chat-launcher { position:static;margin:12px 16px 12px auto; }
+.premium-average-stars { position:relative;display:inline-block;font-size:24px;letter-spacing:.12em;line-height:1; }
+.premium-average-stars > span { color:#817762; }
+.premium-average-stars > span + span { color:#98621a;position:absolute;inset:0 auto 0 0;overflow:hidden;white-space:nowrap; }
+
+.customer-shell .premium-review-hero {
+  background:linear-gradient(90deg,#103b30f5 28%,#103b3070),url('images/garden-restaurant-hero.webp') center 53%/cover;
+  padding:clamp(32px,5vw,68px) 0;
+}
+.premium-review-tabs { display:inline-flex;padding:5px;background:#eee8da;border-radius:14px;gap:4px; }
+.premium-review-tabs a { border-color:transparent; }
+.premium-reviews .guest-review-summary > section { padding:clamp(18px,3vw,36px);border:1px solid #e5dfd1;background:#fffdf8; }
+.premium-reviews .guest-review-bar { grid-template-columns:44px minmax(30px,1fr) 84px;font-size:13px; }
+.review-distribution { background:#eae4d7;border-radius:20px;height:8px;overflow:hidden; }
+.review-distribution span { display:block;height:100%;background:#a67b3d;border-radius:inherit; }
+.review-identity { display:flex;gap:10px;align-items:center;margin-bottom:16px; }
+.review-identity .premium-avatar { flex-shrink:0; }
+.review-identity small { display:block;color:#53665e;font-size:13px;margin-top:4px; }
+.premium-reviews #write-review form { display:grid;gap:10px; }
+.premium-reviews .review-stars-field { padding:0;border:none;margin:8px 0;min-width:0; }
+.review-stars-field legend { padding:0;margin-bottom:8px;font-weight:600; }
+.review-stars-field .premium-star-input span { min-width:46px;min-height:46px; }
+.review-stars-field .premium-star-input svg { width:34px;height:34px;stroke:currentColor;stroke-width:1.2;fill:none; }
+.review-stars-field .premium-star-input label:has(input:checked) svg,
+.review-stars-field .premium-star-input label:has(~ label input:checked) svg { fill:currentColor; }
+.review-stars-field .premium-star-input label:has(input:disabled) { opacity:.45;cursor:default; }
+.premium-reviews #experience-comment { box-sizing:border-box;resize:vertical;padding:13px;border:1px solid #b7c6ba;border-radius:12px; }
+.premium-reviews [data-comment-count] { justify-self:end;color:#53665e;font-size:13px;margin:0; }
+.customer-shell .premium-reviews .button.review-submit { background:#124d3d;color:#fff9ec;justify-self:start;padding:12px 20px; }
+@media(max-width:375px){.review-stars-field .premium-star-input span{min-width:36px}.review-stars-field .premium-star-input svg{width:29px;height:29px}}

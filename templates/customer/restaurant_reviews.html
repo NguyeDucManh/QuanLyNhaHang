@@ -1,0 +1,42 @@
+{% extends 'customer/base.html' %}
+{% block title %}Đánh giá nhà hàng | Smart Restaurant{% endblock %}
+{% block content %}
+<header class="premium-review-hero"><div class="container"><h1>Mỗi trải nghiệm đều đáng quý</h1><p>Chia sẻ cảm nhận của bạn để Smart Restaurant hoàn thiện chất lượng món ăn và dịch vụ.</p></div></header><section class="container section guest-reviews premium-reviews">
+  <nav class="premium-review-tabs"><a class="button" href="{% url 'reviews' %}" aria-current="page">Đánh giá nhà hàng</a><a href="{% url 'reviews' %}?kind=dish">Đánh giá món ăn</a></nav>
+
+  <div class="guest-review-summary">
+    <section class="form-card"><h2>{% if summary.total %}{{ summary.average|floatformat:1 }} / 5{% else %}Chưa có đánh giá{% endif %}</h2>{% if summary.total %}<p class="premium-average-stars" aria-hidden="true"><span>☆☆☆☆☆</span><span style="width:{% widthratio summary.average 5 100 %}%">★★★★★</span></p>{% endif %}<p>{{ summary.total }} đánh giá</p>
+      {% for star, count, percent in counts %}<div class="guest-review-bar"><span>{{ star }} sao</span><span class="review-distribution" aria-hidden="true"><span style="width:{{ percent }}%"></span></span><span>{{ count }} · {{ percent }}%</span></div>{% endfor %}
+    </section>
+    <section class="form-card" id="write-review">
+      <h2>Chia sẻ trải nghiệm của bạn</h2>
+      {% if not user.is_authenticated %}<p>Đăng nhập để đánh giá một lần dùng bữa đã hoàn tất và thanh toán.</p><a class="button" href="{% url 'login' %}?next={% url 'reviews' %}">Đăng nhập</a>
+      {% elif orders %}
+        <div class="review-identity"><span class="premium-avatar" aria-hidden="true">{{ user.get_full_name|default:user.username|first|upper }}</span><div><strong>{{ user.get_full_name|default:user.username }}</strong><small>Đủ điều kiện đánh giá các đơn bên dưới</small></div></div><form method="post">{% csrf_token %}
+          <label for="experience-order">Lần trải nghiệm</label>
+          <select name="order" id="experience-order" required>
+            {% for order in orders %}<option value="{{ order.pk }}"{% if order.restaurant_review %} data-rating="{{ order.restaurant_review.rating }}" data-comment="{{ order.restaurant_review.comment }}" data-date="{{ order.restaurant_review.created_at|date:'d/m/Y' }}"{% endif %}>{{ order.display_number }}{% if order.restaurant_review %} · Đã đánh giá{% endif %}</option>{% endfor %}
+          </select>
+          <p data-review-date hidden></p><fieldset class="review-stars-field"><legend>Mức độ hài lòng</legend><div class="premium-star-input">
+            <label><input type="radio" name="rating" value="1" aria-label="1 sao · Rất không hài lòng" required><span aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 2 3 6.4 7 .9-5.1 5 1.2 7.1-6.1-3.4-6.1 3.4 1.2-7.1-5.1-5 7-.9z"/></svg></span></label>
+            <label><input type="radio" name="rating" value="2" aria-label="2 sao · Không hài lòng"><span aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 2 3 6.4 7 .9-5.1 5 1.2 7.1-6.1-3.4-6.1 3.4 1.2-7.1-5.1-5 7-.9z"/></svg></span></label>
+            <label><input type="radio" name="rating" value="3" aria-label="3 sao · Bình thường"><span aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 2 3 6.4 7 .9-5.1 5 1.2 7.1-6.1-3.4-6.1 3.4 1.2-7.1-5.1-5 7-.9z"/></svg></span></label>
+            <label><input type="radio" name="rating" value="4" aria-label="4 sao · Hài lòng"><span aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 2 3 6.4 7 .9-5.1 5 1.2 7.1-6.1-3.4-6.1 3.4 1.2-7.1-5.1-5 7-.9z"/></svg></span></label>
+            <label><input type="radio" name="rating" value="5" aria-label="5 sao · Rất hài lòng"><span aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 2 3 6.4 7 .9-5.1 5 1.2 7.1-6.1-3.4-6.1 3.4 1.2-7.1-5.1-5 7-.9z"/></svg></span></label>
+          </div><output data-star-feedback aria-live="polite">Chọn từ 1 đến 5 sao</output></fieldset>
+          <label for="experience-comment">Bình luận (không bắt buộc)</label>
+          <textarea id="experience-comment" name="comment" maxlength="2000" rows="4" placeholder="Chia sẻ cảm nhận về không gian, món ăn và chất lượng phục vụ…"></textarea>
+          <output for="experience-comment" data-comment-count>0 / 2000</output>
+          <button class="button review-submit" type="submit">Gửi đánh giá</button>
+        </form>
+      {% else %}<p>Bạn có thể đánh giá sau khi đơn của mình hoàn tất và đã thanh toán.</p><a href="{% url 'purchase_history' %}">Xem lịch sử mua hàng</a>{% endif %}
+    </section>
+  </div>
+  <form method="get" class="guest-actions premium-review-filter"><label>Số sao <select name="rating"><option value="">Tất cả</option>{% for star, count, percent in counts %}<option value="{{ star }}"{% if rating == star|stringformat:"s" %} selected{% endif %}>{{ star }} sao</option>{% endfor %}</select></label><label>Thứ tự <select name="sort"><option value="">Mới nhất</option><option value="oldest"{% if sort == 'oldest' %} selected{% endif %}>Cũ nhất</option><option value="highest"{% if sort == 'highest' %} selected{% endif %}>Điểm cao nhất</option><option value="lowest"{% if sort == 'lowest' %} selected{% endif %}>Điểm thấp nhất</option></select></label><button class="button">Lọc</button></form>
+  <div class="guest-review-grid">
+    {% for review in reviews %}<article class="form-card"><h3><span class="premium-avatar" aria-hidden="true">{{ review.order.customer.first_name|default:"K"|first|upper }}</span>{{ review.order.customer.first_name|default:"Khách hàng" }}</h3><p><strong>{{ review.rating }}/5</strong> · Đã trải nghiệm</p>{% if review.comment %}<p>{{ review.comment|linebreaksbr }}</p>{% endif %}<time datetime="{{ review.created_at|date:'c' }}">{{ review.created_at|date:"d/m/Y" }}</time>{% if review.order.customer_id == user.pk %}<p><a href="#write-review" data-edit-experience="{{ review.order_id }}">Chỉnh sửa đánh giá</a></p>{% endif %}</article>
+    {% empty %}<div class="premium-empty"><svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg><div><h3>Chưa có nhận xét</h3><p>Chia sẻ trải nghiệm sau khi dùng bữa.</p></div><a href="#write-review">Viết đánh giá</a></div>{% endfor %}
+  </div>
+  {% if reviews.has_other_pages %}<nav class="guest-actions" aria-label="Trang đánh giá">{% if reviews.has_previous %}<a href="?rating={{ rating|urlencode }}&amp;sort={{ sort|urlencode }}&amp;page={{ reviews.previous_page_number }}">Trang trước</a>{% endif %}<span>{{ reviews.number }} / {{ reviews.paginator.num_pages }}</span>{% if reviews.has_next %}<a href="?rating={{ rating|urlencode }}&amp;sort={{ sort|urlencode }}&amp;page={{ reviews.next_page_number }}">Trang sau</a>{% endif %}</nav>{% endif %}
+</section>
+{% endblock %}

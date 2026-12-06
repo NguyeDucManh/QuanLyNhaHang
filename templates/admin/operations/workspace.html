@@ -25,7 +25,29 @@
 {% elif kind == 'loyalty' %}
 <form method="get" class="table-controls"><input name="q" value="{{ request.GET.q }}" placeholder="Tài khoản khách"><button>Tìm</button></form><div class="table-scroll"><table><tr><th>Khách hàng</th><th>Hạng</th><th>Điểm</th><th>Điểm trọn đời</th><th>Chi tiêu đã trả / Số đơn</th>{% if can_adjust %}<th>Điều chỉnh</th>{% endif %}</tr>{% for row in pagination %}<tr><td>{{ row.customer.username }}</td><td>{{ row.tier }}</td><td>{{ row.points_balance }}</td><td>{{ row.lifetime_points }}</td><td>{{ row.summary.spend|default:0|money }} / {{ row.summary.orders|default:0 }}</td>{% if can_adjust %}<td><details><summary>Điều chỉnh điểm</summary><form method="post" action="{% url 'loyalty_adjust' row.customer_id %}">{% csrf_token %}<input type="hidden" name="request_key" value="{{ request_key }}"><input required name="points" type="number" step="1" aria-label="Điểm điều chỉnh"><input required name="reason" maxlength="500" placeholder="Lý do"><button>Xác nhận</button></form></details></td>{% endif %}</tr>{% empty %}<tr><td>Chưa có thành viên tích điểm.</td></tr>{% endfor %}</table></div>
 {% elif kind == 'waitlist' %}
-<div class="table-scroll"><table><tr><th>Khách</th><th>Ngày / Giờ</th><th>Số khách</th><th>Điện thoại</th><th>Trạng thái</th><th>Thao tác</th></tr>{% for row in pagination %}<tr><td>{{ row.name }}</td><td>{{ row.requested_date }} {{ row.requested_time }}</td><td>{{ row.guests }}</td><td>{{ row.phone }}</td><td>{{ row.get_status_display }}</td><td>{% if row.status == 'WAITING' or row.status == 'OFFERED' %}<form method="post" action="{% url 'waitlist_action' row.pk %}">{% csrf_token %}{% if can_convert %}<button name="action" value="convert">Xếp bàn theo hệ thống</button>{% endif %}{% if can_cancel %}<button name="action" value="cancel">Hủy</button>{% endif %}</form>{% elif row.booking %}<a href="{% url 'booking_operations' row.booking_id %}">Booking #{{ row.booking_id }}</a>{% endif %}</td></tr>{% empty %}<tr><td>Chưa có khách chờ bàn.</td></tr>{% endfor %}</table></div>
+<link rel="stylesheet" href="{% static 'ui/operational-v5.css' %}">
+<section class="sr-v5" aria-label="Khách đang cần bàn">
+  <div class="v5-grid v5-three">
+    <div class="v5-tile"><span>Đang chờ</span><strong>{{ waitlist_counts.WAITING|default:0 }}</strong></div>
+    <div class="v5-tile"><span>Đã mời khách</span><strong>{{ waitlist_counts.OFFERED|default:0 }}</strong></div>
+    <div class="v5-tile"><span>Đã chuyển</span><strong>{{ waitlist_counts.CONVERTED|default:0 }}</strong></div>
+  </div>
+  {% for row in pagination %}
+    <article class="v5-card v5-stack">
+      <header class="v5-row"><h2>{{ row.name }}</h2><span class="v5-tag{% if row.status == 'WAITING' %} v5-pending{% endif %}">{{ row.get_status_display }}</span></header>
+      <p>{{ row.requested_date|date:"d/m/Y" }} · {{ row.requested_time|time:"H:i" }} · {{ row.guests }} khách · {{ row.phone }}</p>
+      {% if row.status == 'WAITING' or row.status == 'OFFERED' %}
+        {% if can_convert or can_cancel %}
+          <form method="post" class="business-actions" action="{% url 'waitlist_action' row.pk %}">
+            {% csrf_token %}
+            {% if can_convert %}<button class="primary-button" name="action" value="convert">Xếp bàn theo hệ thống</button>{% endif %}
+            {% if can_cancel %}<button class="view-button" name="action" value="cancel">Hủy</button>{% endif %}
+          </form>
+        {% endif %}
+      {% elif row.booking %}<a href="{% url 'booking_operations' row.booking_id %}">Booking #{{ row.booking_id }}</a>{% endif %}
+    </article>
+  {% empty %}<div class="v5-card">Chưa có khách chờ bàn.</div>{% endfor %}
+</section>
 {% elif kind == 'booking-ops' %}
 <p>{{ booking.name }} · {{ booking.table.code }} · {{ booking.guests }} khách · {{ booking.start_time }} → {{ booking.end_time }}</p><p>{{ booking.get_status_display }} · {{ booking.visit.get_state_display }}</p><form method="post">{% csrf_token %}{% if can_checkin %}<button name="action" value="CHECKED_IN">Check-in khách</button>{% endif %}{% if can_noshow %}<button name="action" value="NO_SHOW">Khách không đến</button>{% endif %}</form>{% if can_transfer %}<form method="post" class="table-controls">{% csrf_token %}<input type="hidden" name="action" value="transfer"><select name="destination" aria-label="Bàn đích">{% for t in tables %}<option value="{{ t.pk }}">{{ t.code }} · {{ t.area.name }} · {{ t.capacity }} chỗ</option>{% endfor %}</select><button>Chuyển bàn</button></form>{% endif %}<a href="{% url 'admin_booking_detail' booking.pk %}">Chi tiết đặt bàn</a>
 {% elif kind == 'table-history' %}

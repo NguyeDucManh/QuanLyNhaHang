@@ -7,13 +7,7 @@ from django.db.models import Count
 from .rbac import role_required,capability_required
 from .models import Employee,AIMessage,FaceAudit
 from .ai_phase_views import payload,metadata
-def require_management(actor):
-    from .ai.face.face_enrollment_service import require_management as check
-    return check(actor)
-
-def verify_identity(**kwargs):
-    from .ai.face.face_enrollment_service import verify_identity as verify
-    return verify(**kwargs)
+from .ai.face.face_enrollment_service import require_management,verify_identity
 
 @role_required('ADMIN','MANAGER')
 @capability_required('customers.change_employee')
@@ -43,7 +37,8 @@ def test_face(request):
         failed=getattr(exc,'face_profile',None); threshold,kind=effective_threshold(failed) if failed else (None,'')
         FaceAudit.objects.create(actor=request.user,employee=failed.employee if failed else None,similarity=getattr(exc,'similarity',None),threshold=threshold,threshold_type=kind,action='test',reason=str(exc)[:250])
         evidence = {'similarity': getattr(exc, 'similarity', None), 'threshold': threshold, 'threshold_type': kind} if failed else {}
-        return JsonResponse({'success':False,'error':str(exc), **evidence},status=400)
+        message=' '.join(exc.messages) if isinstance(exc,ValidationError) else str(exc)
+        return JsonResponse({'success':False,'error':message, **evidence},status=400)
     result=face_result(profile,score)
     FaceAudit.objects.create(actor=request.user,employee=profile.employee,success=True,similarity=score,threshold=result['threshold'],threshold_type=result['threshold_type'],liveness=result['liveness'],action='test',reason='Verification only; no Attendance written')
     return JsonResponse({'success':True,**result})
@@ -67,7 +62,8 @@ def self_test_face(request):
         from .ai.face.policy import effective_threshold
         failed=getattr(exc,'face_profile',profile);threshold,kind=effective_threshold(failed) if failed else (None,'')
         FaceAudit.objects.create(actor=request.user,employee=employee,similarity=getattr(exc,'similarity',score),threshold=threshold,threshold_type=kind,action='preview',reason=str(exc)[:250])
-        return JsonResponse({'success':False,'error':str(exc)},status=403 if isinstance(exc,PermissionDenied) else 400)
+        message=' '.join(exc.messages) if isinstance(exc,ValidationError) else str(exc)
+        return JsonResponse({'success':False,'error':message},status=403 if isinstance(exc,PermissionDenied) else 400)
     result=face_result(profile,score)
     FaceAudit.objects.create(actor=request.user,employee=employee,success=True,action='preview',similarity=score,threshold=result['threshold'],threshold_type=result['threshold_type'],liveness=result['liveness'],reason='Self verification only; attendance re-verifies server-side')
     return JsonResponse({'success':True,**result})

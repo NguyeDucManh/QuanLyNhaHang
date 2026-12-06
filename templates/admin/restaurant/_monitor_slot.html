@@ -1,0 +1,9 @@
+<p>
+  <strong>{{ booking.start_time|date:"H:i" }}–{{ booking.end_time|date:"H:i" }}</strong>
+  · <a href="{% url 'admin_booking_detail' booking.pk %}">{{ booking.name }} · {{ booking.guests }} khách</a>
+  · {% if booking.monitor_expired %}Quá hạn thanh toán cọc{% else %}{{ booking.get_status_display }}{% endif %}
+</p>
+{% load money %}
+{% if show_deposit and booking.deposit %}<p>Cọc {{ booking.deposit.amount|money }} · {{ booking.deposit.get_status_display }}</p>{% endif %}
+{% if show_orders and booking.service_order %}<p><a href="{% url 'admin_order_detail' booking.service_order.pk %}">{{ booking.service_order.display_number }}</a> · {{ booking.service_order.get_status_display }}</p>{% endif %}
+<p>Phụ trách dự kiến · {{ booking.monitor_assignee.full_name|default:'Chưa phân công' }}{% if booking.monitor_assignment %} · {{ booking.monitor_assignment.work_schedule.shift.name }}{% endif %}</p>

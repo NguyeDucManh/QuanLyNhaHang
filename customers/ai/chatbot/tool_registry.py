@@ -4,7 +4,7 @@ from datetime import date,time
 from django.core.exceptions import ValidationError, PermissionDenied
 from django.db import transaction
 from django.utils import timezone
-from customers.models import MenuItem,Combo,Promotion,RestaurantInfo,Order,Booking,Invoice
+from customers.models import MenuItem,Combo,RestaurantInfo,Order,Booking,Invoice
 from customers.menu_service import format_money,session_cart,validated_cart_quantities
 from .intent_router import normalize
 from .answer_guard import NO_DATA
@@ -30,6 +30,8 @@ TOOLS={'MENU_SEARCH':'search_menu','MENU_PRICE':'get_menu_price','MENU_DETAIL':'
 
 def active_menu():
     return MenuItem.objects.filter(is_available=True,category__is_active=True,price__isnull=False).select_related('category')
+
+TOOLS.update(MY_DISH_HISTORY='get_my_dish_history', MY_MEMBERSHIP='get_my_membership')
 
 def resolve_menu(query,memory):
     from rapidfuzz import fuzz
@@ -108,11 +110,8 @@ def call(intent,query,memory,request):
         elif len(matches)>1: answer='Bạn muốn hỏi combo nào? '+ '; '.join(c.name for c in matches[:4])+'.'
         elif not number: answer='; '.join(f'{c.name}: {format_money(c.price)}đ' for c in combos[:3])+'.' if combos else NO_DATA
     elif intent=='PROMOTION_INFO':
-        now=timezone.now(); promos=[p for p in Promotion.objects.filter(is_active=True,start_at__lte=now,end_at__gte=now) if p.usage_limit is None or p.used_count<p.usage_limit]
-        code=re.search(r'\b(?:voucher|ma)\s+([a-z0-9_-]+)',normalize(query))
-        if code: promos=[p for p in promos if p.code.lower()==code[1]]
-        answer='; '.join(f'{p.code}: giảm {format_money(p.discount_value)}'+('%' if p.discount_type=='PERCENT' else 'đ')+f', đơn từ {format_money(p.min_order_amount)}đ'+(f', tối đa {format_money(p.max_discount_amount)}đ' if p.max_discount_amount is not None else '') for p in promos[:3])+'.' if promos else 'Hiện chưa có ưu đãi phù hợp đang hoạt động.'
-        sources=[{'source_type':'PROMOTION','source_id':p.pk} for p in promos[:3]]
+        from customers.membership_service import policy
+        answer = 'Giảm giá thành viên: ' + ', '.join(f'{row["tier"]} {row["percent"]}%' for row in policy()[0]) + '. Xem chi tiết tại /membership/.'
     elif intent in ['RESTAURANT_INFO','OPENING_HOURS']:
         info=RestaurantInfo.objects.filter(is_active=True).first()
         if info:
@@ -155,13 +154,96 @@ def call(intent,query,memory,request):
     elif intent=='CART_VIEW':
         cart=validated_cart_quantities(session_cart(request)); items={m.pk:m for m in active_menu().filter(pk__in=cart)}
         answer='; '.join(f'{qty} phần {items[pk].name}' for pk,qty in cart.items() if pk in items)+'.' if cart else 'Giỏ món của bạn đang trống.'
+    elif intent == 'MY_MEMBERSHIP':
+        from customers.membership_service import enabled, status
+        if not authenticated:
+            answer = 'Bạn cần đăng nhập để xem ưu đãi của tài khoản.'
+        else:
+            member = status(user.pk)
+            answer = f'Tài khoản của bạn đang ở hạng {member["tier"]}.'
+            answer += f' Mức giảm hiện tại: {member["percent"]:g}%.' if enabled() else ' Giảm giá thành viên hiện tạm ngừng.'
+    elif intent == 'MY_DISH_HISTORY':
+        from customers.ai.hybrid_service import operational_interactions
+        history = [row['line'] for row in operational_interactions()
+                   if authenticated and row['customer_key'] == f'real:{user.pk}']
+        if history:
+            if 'thuong' in normalize(query):
+                from collections import Counter
+                quantities = Counter()
+                for line in history:
+                    quantities[line.item_name] += line.quantity
+                names = quantities.most_common(5)
+            else:
+                latest = history[0].order_id
+                history = [line for line in history if line.order_id == latest]
+                names = [(line.item_name, line.quantity) for line in history[:5]]
+            answer = 'Các món bạn đã mua: ' + ', '.join(f'{dish} × {qty}' for dish, qty in names) + '.'
+            if 'goi lai' in normalize(query):
+                from customers.ai.hybrid_service import operational_recommend
+                rows = operational_recommend(user, allowed={line.menu_item_id for line in history})['recommendations']
+                ids = [row['item'].pk for row in rows]
+                sources = [{'source_type': 'MENU_ITEM', 'source_id': pk} for pk in ids]
+                answer += ' Bạn có thể thêm lại các món còn phục vụ từ thẻ bên dưới.' if ids else ' Hiện chưa có món trong danh sách có thể gợi ý lại.'
+        else:
+            answer = 'Chưa có lịch sử mua đủ điều kiện.' if authenticated else 'Bạn cần đăng nhập để xem lịch sử món đã gọi.'
     elif intent=='MENU_RECOMMENDATION':
-        from customers.ai.hybrid_service import recommend
-        result=recommend(user,n=20); allowed={m.pk for m in menu_search(query,limit=45)} if price_entities(query) or any(w in normalize(query) for w in ['hai san','khong','bo','ga','chay']) else None
-        rows=[r for r in result['recommendations'] if allowed is None or r['item'].pk in allowed][:3]
-        if allowed and not rows:
-            from customers.recommendation_service import cold_start
-            rows=cold_start(list(active_menu().filter(pk__in=allowed)),3)
-        ids=[r['item'].pk for r in rows]; memory['last_menu_ids']=ids; answer='; '.join(f'{i+1}. {r["item"].name}: {format_money(r["item"].price)}đ' for i,r in enumerate(rows))+'.' if rows else 'Hiện chưa có món phù hợp với điều kiện của bạn.'
+        from customers.ai.menu_preferences import ALTERNATIVE, FLAVORS, preferences, verified_recommendations
+        previous = memory.get('recommendation', {})
+        filters, unresolved = preferences(query, previous.get('filters'))
+        more = bool(ALTERNATIVE.search(normalize(query)))
+        shown = previous.get('shown', []) if filters == previous.get('filters') else []
+        if unresolved:
+            return {'answer': 'Tôi chưa nhận ra nguyên liệu bạn muốn tránh. Bạn có thể ghi rõ tên nguyên liệu không?',
+                    'tool': name, 'sources': [], 'menu_ids': []}
+        text = normalize(query)
+        cart = validated_cart_quantities(session_cart(request))
+        pairing = 'an kem' in text or (more and previous.get('strategy') == 'pairing')
+        if pairing and not cart:
+            return {'answer': 'Giỏ món đang trống. Hãy chọn một món trước để tôi gợi ý món ăn kèm.',
+                    'tool': name, 'sources': [], 'menu_ids': []}
+        strategy = 'pairing' if pairing else 'popular' if 'ban chay' in text else 'personal'
+        if 'ngan sach' in text and 'max_price' not in filters:
+            return {'answer': 'Bạn muốn chi tối đa bao nhiêu? Ví dụ: ngân sách 500.000 đồng.',
+                    'tool': name, 'sources': [], 'menu_ids': []}
+        skip = [*shown] if more else []
+        if pairing:
+            skip.extend(cart)
+        meal = 'bua an day du' in text or bool(re.search(r'\b(?:hai|2) nguoi an\b', text))
+        rows = verified_recommendations(filters, user, skip=skip, limit=60 if meal else 3,
+                                        strategy=strategy, anchors=cart if pairing else (), cart=cart)
+        if meal:
+            from itertools import product
+            courses = (('khai-vi', 'sup', 'sup-cao-cap'),
+                       ('mon-chinh', 'ca', 'bo', 'cuu', 'gia-cam', 'hai-san', 'hai-san-cao-cap', 'ac-san', 'mon-dac-biet'),
+                       ('nuoc-khoang',), ('trang-mieng',))
+            groups = [[row for row in rows if row['item'].category.slug in slugs] for slugs in courses]
+            budget = filters.get('max_price')
+            rows = next((list(group) for group in product(*groups)
+                         if budget is None or sum(row['item'].price for row in group) <= budget), [])
+        ids = [row['item'].pk for row in rows]
+        memory['recommendation'] = {'filters': filters, 'shown': list(dict.fromkeys([*shown, *ids]))[:100], 'strategy': strategy}
+        if ids:
+            memory['last_menu_ids'] = ids
+        labels = []
+        if filters.get('flavor'):
+            labels.append(FLAVORS[filters['flavor']])
+        if filters.get('seafood'):
+            labels.append('hải sản')
+        if filters.get('max_price') is not None:
+            bound = 'dưới' if filters.get('max_exclusive') else 'tối đa'
+            labels.append(f'{bound} {format_money(filters["max_price"])} ₫/phần')
+        if filters.get('exclude'):
+            labels.append('loại ' + ', '.join(filters['exclude']).replace('tom', 'tôm'))
+        suffix = ' (' + ', '.join(labels) + ')' if labels else ''
+        answer = (f'Tôi tìm được {len(rows)} món phù hợp trong thực đơn{suffix}.' if rows else
+                  f'Hiện chưa có món {"khác " if more else ""}phù hợp{suffix}. Bạn có thể đổi vị hoặc ngân sách.')
+        if filters.get('exclude') and rows:
+            answer += ' Nếu bạn dị ứng, hãy xác nhận thành phần và nguy cơ tiếp xúc chéo với nhân viên.'
+        if meal:
+            answer = (f'Gợi ý một phần mỗi món để dùng chung: khai vị, món chính, nước uống và tráng miệng. '
+                      f'Tổng {format_money(sum(row["item"].price for row in rows))} ₫.' if rows else
+                      'Chưa tìm được đủ bốn nhóm món theo yêu cầu và ngân sách. Bạn có thể điều chỉnh điều kiện.')
         sources=[{'source_type':'MENU_ITEM','source_id':pk} for pk in ids]
+        return {'answer': answer, 'tool': name, 'sources': sources, 'menu_ids': ids,
+                'recommendation_reasons': {row['item'].pk: row['reason'] for row in rows}}
     return {'answer':answer,'tool':name,'sources':sources,'menu_ids':ids}

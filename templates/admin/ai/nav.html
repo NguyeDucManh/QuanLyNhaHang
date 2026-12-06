@@ -1,1 +1,1 @@
-<nav aria-label="AI"><a href="{% url 'ai_faces' %}">Quản lý khuôn mặt</a> · <a href="{% url 'ai_chatbot_management' %}">Trợ lý nhà hàng</a></nav>
+<nav aria-label="AI" class="table-controls">{% for item in ai_navigation %}<a href="{{ item.url }}"{% if request.path == item.url %} aria-current="page"{% endif %}>{{ item.label }}</a>{% endfor %}</nav>

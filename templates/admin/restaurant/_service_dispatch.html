@@ -1,0 +1,37 @@
+<h1>Điều phối phục vụ</h1>
+<p>{{ dispatch_roster|length }} nhân viên trong ca · {{ dispatch_candidates|length }} đã vào ca · {{ dispatch_orders|length }} phiên mở · {{ dispatch_waiting }} chờ phân công · {{ dispatch_handover }} cần bàn giao</p>
+{% if dispatch_waiting or dispatch_handover %}<p role="alert"><strong>Cần xử lý phân công hoặc bàn giao ca.</strong></p>{% endif %}
+<h2>Nhân viên phục vụ theo ca</h2>
+<div class="table-scroll"><table><thead><tr><th>Nhân viên</th><th>Ca</th><th>Chấm công</th><th>Bàn đang phụ trách</th><th>Khách đã biết</th></tr></thead><tbody>
+{% for row in dispatch_roster %}<tr><td>{{ row.employee.full_name }} · {{ row.employee.employee_code }}</td><td>{{ row.shift.name }}</td>
+{% for candidate in dispatch_candidates %}{% if candidate.pk == row.pk %}<td>Đã vào ca</td><td>{{ candidate.dispatch_tables|join:', '|default:'Sẵn sàng' }}</td><td>{{ candidate.dispatch_guests }}</td>{% endif %}{% endfor %}
+{% if row not in dispatch_candidates %}<td>Chưa sẵn sàng</td><td>—</td><td>—</td>{% endif %}</tr>
+{% empty %}<tr><td colspan="5">Chưa có lịch phục vụ phù hợp trong ca này.</td></tr>{% endfor %}</tbody></table></div>
+<h2>Phiên đang phục vụ</h2>
+<div class="table-scroll"><table><thead><tr><th>Bàn và đơn</th><th>Khách</th><th>Bắt đầu</th><th>Phụ trách</th><th>Điều phối</th></tr></thead><tbody>
+{% for order in dispatch_orders %}<tr>
+<td>{{ order.table.code }} · {{ order.table.area.name }}<br><a href="{% url 'admin_order_detail' order.pk %}">{{ order.order_number }}</a><br>{{ order.get_status_display }}</td>
+<td>{{ order.customer.username|default:'Khách vãng lai' }}</td><td>{{ order.created_at|date:'d/m H:i' }}</td>
+<td>{{ order.dispatch_owner.work_schedule.employee.full_name|default:'Chờ phân công' }}{% if order.dispatch_owner %}<br>{{ order.dispatch_owner.work_schedule.shift.name }} · {% if order.dispatch_owner.assigned_by_id %}Thủ công{% else %}Tự động{% endif %}{% endif %}{% if order.dispatch_handover %}<br><strong>Cần bàn giao</strong>{% endif %}</td>
+<td>{% if dispatch_candidates %}<form method="post">{% csrf_token %}
+<input type="hidden" name="intent" value="dispatch"><input type="hidden" name="order" value="{{ order.pk }}">
+<label>Nhân viên <select name="schedule"><option value="">Đề xuất theo tải</option>{% for row in dispatch_candidates %}<option value="{{ row.pk }}">{{ row.employee.full_name }} · {{ row.shift.name }}</option>{% endfor %}</select></label>
+<button>{% if order.dispatch_owner %}Xác nhận bàn giao{% else %}Phân công{% endif %}</button></form>{% else %}Chưa có người trong ca{% endif %}</td>
+</tr>{% empty %}<tr><td colspan="5">Chưa có phiên đang phục vụ.</td></tr>{% endfor %}</tbody></table></div>
+<h2>Phân công đặt bàn sắp tới</h2>
+<form method="get" class="resource-search">
+<label>Ngày <input type="date" name="day" value="{{ request.GET.day }}"></label>
+<label>Mã ca <input type="number" name="shift" min="1" value="{{ request.GET.shift }}"></label>
+<label>Mã khu vực <input type="number" name="area" min="1" value="{{ request.GET.area }}"></label>
+<label>Mã hồ sơ nhân viên <input type="number" name="employee" min="1" value="{{ request.GET.employee }}"></label>
+<label>Trạng thái <select name="state"><option value="">Tất cả</option><option value="waiting" {% if request.GET.state == 'waiting' %}selected{% endif %}>Chờ phân công</option><option value="assigned" {% if request.GET.state == 'assigned' %}selected{% endif %}>Đã dự kiến</option></select></label>
+<button>Lọc</button></form>
+<div class="table-scroll"><table><thead><tr><th>Đặt bàn</th><th>Giờ đến</th><th>Bàn</th><th>Số khách</th><th>Nhân viên dự kiến</th></tr></thead><tbody>
+{% for booking in dispatch_bookings %}<tr><td>#{{ booking.pk }}</td><td>{{ booking.start_time|date:'d/m/Y H:i' }}</td><td>{{ booking.table.code }}</td><td>{{ booking.guests }}</td>
+<td>{% with assignment=booking.dispatch_rows.0 %}{{ assignment.work_schedule.employee.full_name|default:'Chờ phân công' }}{% if assignment %} · {{ assignment.work_schedule.shift.name }}{% endif %}{% endwith %}
+{% if booking.dispatch_invalid %}<p role="alert">Phân công cũ cần quản lý kiểm tra.</p>{% endif %}
+{% if booking.dispatch_choices %}<form method="post">{% csrf_token %}
+<input type="hidden" name="intent" value="plan"><input type="hidden" name="booking" value="{{ booking.pk }}">
+<label>Đổi người dự kiến <select name="schedule" required><option value="">Chọn nhân viên</option>{% for row in booking.dispatch_choices %}<option value="{{ row.pk }}">{{ row.employee.full_name }} · {{ row.shift.name }}</option>{% endfor %}</select></label>
+<button>Lưu</button></form>{% endif %}</td></tr>
+{% empty %}<tr><td colspan="5">Không có đặt bàn phù hợp.</td></tr>{% endfor %}</tbody></table></div>

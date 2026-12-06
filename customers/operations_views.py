@@ -1,4 +1,3 @@
-from . import service_scope as service_scope
 """Small server-rendered additions to the approved management/customer shells."""
 import uuid
 from datetime import timedelta
@@ -14,7 +13,7 @@ from django.utils.dateparse import parse_date as parse_date_value
 from django.utils import timezone
 from django.conf import settings
 from .models import PurchaseOrder, PurchaseOrderItem, Supplier, Ingredient, AuditLog, CustomerLoyalty, LoyaltyTransaction, BookingWaitlist, Booking, Order, RestaurantTable, Category, Invoice, StockReceiptItem
-from .rbac import capability_required, has_capability
+from .rbac import capability_required, get_role, has_capability
 from . import purchasing_service as purchasing
 from . import booking_advanced_service as advanced
 
@@ -128,7 +127,7 @@ def loyalty_management(request):
     # Separate aggregation avoids multiplying invoices by loyalty ledger rows.
     pagination=paginate(request,accounts)
     customers=[account.customer_id for account in pagination]
-    spend={i['order__customer_id']:i for i in service_scope.invoices(request.user).filter(status='PAID',order__status='COMPLETED',order__customer_id__in=customers).values('order__customer_id').annotate(spend=Sum('total_amount'),orders=Count('pk'))}
+    spend={i['order__customer_id']:i for i in Invoice.objects.filter(status='PAID',order__status='COMPLETED',order__customer_id__in=customers).values('order__customer_id').annotate(spend=Sum('total_amount'),orders=Count('pk'))}
     for account in pagination: account.summary=spend.get(account.customer_id,{})
     return page(request,'Thành viên khách hàng',section='loyalty',kind='loyalty',pagination=pagination,can_adjust=has_capability(request.user,'customers.adjust_customerloyalty'),request_key=uuid.uuid4())
 
@@ -148,10 +147,30 @@ def loyalty_adjust(request,pk):
     return redirect('loyalty_management')
 
 
-@login_required
 def loyalty_customer(request):
-    from .membership_service import status,enabled,policy
-    return render(request,'customer/operations.html',{'page':'membership','kind':'loyalty','member':status(request.user.pk),'membership_enabled':enabled(),'tiers':policy()[0],'account':CustomerLoyalty.objects.filter(customer=request.user).first(),'pagination':paginate(request,LoyaltyTransaction.objects.filter(customer=request.user))})
+    from decimal import Decimal
+    from .membership_service import policy, status
+    from .models import Invoice
+
+    tiers, _ = policy()
+    if not request.user.is_authenticated or get_role(request.user) != 'CUSTOMER':
+        levels = [{**tier, 'minimum': Decimal(tier['minimum']), 'percent': Decimal(tier['percent'])} for tier in tiers]
+        return render(request, 'customer/membership.html', {'page': 'membership', 'levels': levels})
+    member = status(request.user.pk, tiers=tiers)
+    levels = [{**tier, 'minimum': Decimal(tier['minimum']), 'percent': Decimal(tier['percent']),
+               'current': tier['tier'] == member['tier'], 'reached': member['spend'] >= Decimal(tier['minimum'])}
+              for tier in tiers]
+    account = CustomerLoyalty.objects.filter(customer=request.user).first()
+    pagination = paginate(request, LoyaltyTransaction.objects.filter(customer=request.user))
+    invoice_ids = [row.source_id for row in pagination if row.source_type == 'INVOICE'
+                   and row.source_id.isascii() and row.source_id.isdecimal() and len(row.source_id) <= 18]
+    invoices = Invoice.objects.filter(pk__in=invoice_ids, order__customer=request.user).in_bulk()
+    history = [(row, invoices.get(int(row.source_id)) if row.source_id in invoice_ids else None)
+               for row in pagination]
+    response = render(request, 'customer/membership.html', {'page': 'membership', 'member': member,
+                  'account': account, 'levels': levels, 'pagination': pagination, 'history': history})
+    response['Cache-Control'] = 'private, no-store'
+    return response
 
 
 class WaitlistForm(forms.Form):
@@ -177,7 +196,12 @@ def waitlist_customer(request):
 
 @capability_required('customers.view_bookingwaitlist')
 def waitlist_management(request):
-    return page(request,'Danh sách chờ bàn',section='waitlist',kind='waitlist',pagination=paginate(request,BookingWaitlist.objects.select_related('customer','booking')),can_convert=has_capability(request.user,'customers.convert_bookingwaitlist'),can_cancel=has_capability(request.user,'customers.change_bookingwaitlist'))
+    entries = BookingWaitlist.objects.select_related('customer', 'booking')
+    counts = dict(entries.order_by().values('status').annotate(total=Count('pk')).values_list('status', 'total'))
+    return page(request, 'Danh sách chờ bàn', section='waitlist', kind='waitlist',
+                pagination=paginate(request, entries), waitlist_counts=counts,
+                can_convert=has_capability(request.user, 'customers.convert_bookingwaitlist'),
+                can_cancel=has_capability(request.user, 'customers.change_bookingwaitlist'))
 
 
 @require_POST
@@ -195,7 +219,7 @@ def waitlist_action(request,pk):
 
 @capability_required('customers.view_booking')
 def booking_operations(request,pk):
-    booking=get_object_or_404(service_scope.bookings(request.user).select_related('table__area','visit','service_order'),pk=pk)
+    booking=get_object_or_404(Booking.objects.select_related('table__area','visit','service_order'),pk=pk)
     if request.method=='POST':
         try:
             action=request.POST.get('action')
@@ -209,7 +233,7 @@ def booking_operations(request,pk):
         return redirect('booking_operations',pk=pk)
     visit=getattr(booking,'visit',None);order=getattr(booking,'service_order',None);now=timezone.now()
     pending_arrival=booking.status=='CONFIRMED' and not visit and booking.start_time and booking.end_time
-    return page(request,'Phục vụ đặt bàn',kind='booking-ops',booking=booking,tables=service_scope.tables(request.user).filter(is_active=True,area__is_active=True).exclude(status='MAINTENANCE').exclude(pk=booking.table_id).select_related('area'),
+    return page(request,'Phục vụ đặt bàn',kind='booking-ops',booking=booking,tables=RestaurantTable.objects.filter(is_active=True,area__is_active=True).exclude(status='MAINTENANCE').exclude(pk=booking.table_id).select_related('area'),
         can_checkin=has_capability(request.user,'customers.checkin_booking') and pending_arrival and booking.start_time<=now<booking.end_time,
         can_noshow=has_capability(request.user,'customers.noshow_booking') and pending_arrival and now>=booking.start_time+timedelta(minutes=settings.BOOKING_HOLD_MINUTES) and (not order or order.status=='CANCELLED'),
         can_transfer=has_capability(request.user,'customers.transfer_table') and booking.table_id and booking.status=='CONFIRMED' and (not order or order.status in ('PENDING','CONFIRMED','PREPARING')))
@@ -217,9 +241,9 @@ def booking_operations(request,pk):
 
 @capability_required('customers.transfer_table')
 def order_transfer(request,pk):
-    order=get_object_or_404(service_scope.orders(request.user),pk=pk)
+    order=get_object_or_404(Order,pk=pk)
     class TransferForm(forms.Form):
-        destination=forms.ModelChoiceField(service_scope.tables(request.user).filter(is_active=True).exclude(status='MAINTENANCE'),label='Bàn đích')
+        destination=forms.ModelChoiceField(RestaurantTable.objects.filter(is_active=True).exclude(status='MAINTENANCE'),label='Bàn đích')
         guests=forms.IntegerField(min_value=1,max_value=20,label='Số khách')
     form=TransferForm(request.POST or None)
     if request.method=='POST' and form.is_valid():
@@ -231,8 +255,8 @@ def order_transfer(request,pk):
 
 @capability_required('customers.view_restauranttable')
 def table_history(request,pk):
-    table=get_object_or_404(service_scope.tables(request.user),pk=pk)
+    table=get_object_or_404(RestaurantTable,pk=pk)
     return page(request,'Lịch sử bàn '+table.code,kind='table-history',table=table,
         bookings=table.bookings.select_related('visit').order_by('-created_at')[:30] if has_capability(request.user,'customers.view_booking') else [],
-        orders=service_scope.orders(request.user).filter(table=table).order_by('-created_at')[:30] if has_capability(request.user,'customers.view_order') else [],
+        orders=Order.objects.filter(table=table).order_by('-created_at')[:30] if has_capability(request.user,'customers.view_order') else [],
         events=AuditLog.objects.filter(entity_type='RestaurantTable',entity_id=str(pk)).select_related('actor')[:30] if has_capability(request.user,'customers.view_auditlog') else [])

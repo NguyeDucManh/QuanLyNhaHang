@@ -1,0 +1,20 @@
+{% extends 'customer/base.html' %}{% load static %}
+{% block title %}Đặt bàn và gọi món | Smart Restaurant{% endblock %}
+{% block content %}
+<section class="container section">
+  {% if scan_help %}
+    <article class="form-card"><h1>Gọi món tại nhà hàng</h1>{% if qr_invalid %}<p role="alert">Mã QR không hợp lệ hoặc bàn đã ngừng phục vụ. Hãy hỏi nhân viên để lấy mã đúng bàn.</p>{% endif %}<p>Dùng camera điện thoại quét mã QR dán trên bàn. Nếu chưa có bàn hoặc mã QR, hãy nhờ nhân viên hỗ trợ.</p><a href="{% url 'customer_booking' %}">Quay lại</a></article>
+  {% else %}
+    <header class="booking-service-hero"><h1>Trọn vẹn từng khoảnh khắc ẩm thực</h1><p>Lựa chọn hình thức phục vụ phù hợp với trải nghiệm của bạn.</p></header>
+    <div class="booking-service-grid">
+      <article class="form-card"><img src="{% static 'ui/images/garden-restaurant-hero.webp' %}" width="500" height="230" alt="Không gian nhà hàng"><h2>Đặt bàn online</h2><p>Chọn ngày, giờ, số khách và bàn trước khi đến. Tiền cọc 200.000 ₫ được khấu trừ khi thanh toán hóa đơn.</p><a class="button" href="?view=new">Đặt bàn ngay</a></article>
+      <article class="form-card"><img src="{% static 'customer/images/salmon.jpg' %}" width="500" height="230" alt="Món cá hồi"><h2>Gọi món trực tiếp tại nhà hàng</h2><p>Quét QR dán trên bàn để xem thực đơn, gọi món và theo dõi tiến độ. Không cần đặt cọc.</p><a class="button button-secondary" href="?view=dine-in">Gọi món trực tiếp</a></article>
+    </div>
+    <section class="booking-upcoming form-card">
+      <h2>Đặt bàn của tôi</h2>
+      {% for booking in upcoming %}<p><strong>{{ booking.start_time|date:"d/m/Y H:i" }}</strong> · {{ booking.get_status_display }}</p>{% endfor %}
+      <a href="?view=mine">Xem tất cả đặt bàn</a>
+    </section>
+  {% endif %}
+</section>
+{% endblock %}

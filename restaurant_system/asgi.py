@@ -19,8 +19,13 @@ from channels.auth import AuthMiddlewareStack
 from channels.routing import ProtocolTypeRouter, URLRouter
 from channels.security.websocket import AllowedHostsOriginValidator
 from customers.routing import websocket_urlpatterns
+from django.conf import settings
+from .local_tunnel import LocalTunnel
 
 application = ProtocolTypeRouter({
     'http': django_application,
     'websocket': AllowedHostsOriginValidator(AuthMiddlewareStack(URLRouter(websocket_urlpatterns))),
 })
+if settings.TUNNEL_HOST:
+    application = LocalTunnel(application, settings.TUNNEL_HOST,
+                              (settings.SESSION_COOKIE_NAME, settings.CSRF_COOKIE_NAME))

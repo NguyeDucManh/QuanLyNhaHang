@@ -1,0 +1,7 @@
+﻿{% load static %}
+{% if membership_quote %}<p>Hạng {{ membership_quote.tier }} · Ưu đãi {{ membership_quote.percent }}%. Khoản giảm thực tế được ghi trên hóa đơn.</p>{% endif %}
+<p>Bàn <strong>{{ qr_table.code }}</strong> · Không cần đặt cọc.</p>
+<div data-service-status="{% url 'table_qr_service_status' %}" {% if user.is_authenticated %}data-service-socket="/ws/customer/table-service/"{% endif %}>
+  {% include 'customer/table_qr_service.html' %}
+</div>
+<script defer src="{% static 'ui/qr-service.js' %}"></script>

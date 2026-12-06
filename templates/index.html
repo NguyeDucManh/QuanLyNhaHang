@@ -8,18 +8,21 @@
   <link rel="icon" href="{% static 'ui/favicon.svg' %}" type="image/svg+xml">
   <title>{% block admin_title %}Tổng quan{% endblock %} | Smart Restaurant</title>
   <link rel="stylesheet" href="{% static 'admin/css/style.css' %}?v=ai01-ai02-20261013-1">
-  <script defer src="{% static 'admin/js/main.js' %}?v=faceid-dashboard-shortcut-20261118"></script>
+  <script defer src="{% static 'admin/js/main.js' %}?v=ai-navigation-20261109"></script>
   <script defer src="{% static 'admin/js/realtime.js' %}?v=ai01-ai02-20261013-1"></script>
   <script defer src="{% static 'ui/inventory-updates.js' %}"></script>
   <script defer src="{% static 'customer/js/chat.js' %}?v=module07"></script>
-  <script defer src="{% static 'ai/ai.js' %}"></script>
+  <script defer src="{% static 'ai/ai.js' %}?v=forecast-selected-20261109"></script>
   <link rel="stylesheet" href="{% static 'ui/design-system.css' %}?v=final1">
   <script defer src="{% static 'ui/product.js' %}?v=final1"></script>
+  {% if admin_page == 'location-settings' %}<link rel="stylesheet" href="{% static 'vendor/leaflet/leaflet.css' %}"><script defer src="{% static 'vendor/leaflet/leaflet.js' %}"></script><script defer src="{% static 'location/maps.js' %}"></script>{% endif %}
   <script defer src="{% static 'ai/face-ui-vi.js' %}"></script><script defer src="{% static 'ai/face-flow.js' %}"></script>
-  <script defer src="{% static 'ai/face-realtime.js' %}?v=attendance-selection-20261128"></script>
+  <script defer src="{% static 'ai/face-realtime.js' %}?v=mobile-face-capture"></script>
   <script defer src="{% static 'ui/dashboard.js' %}"></script>
+  {% if admin_page == 'dashboard' %}<link rel="stylesheet" href="{% static 'ui/control-center.css' %}?v=1"><script defer src="{% static 'ui/control-center.js' %}?v=1"></script>{% endif %}
 <link rel="stylesheet" href="{% static 'ai/face-realtime.css' %}"><link rel="stylesheet" href="{% static 'ai/face-guide.css' %}">
-<link rel="stylesheet" href="{% static 'ui/product-polish.css' %}"><link rel="stylesheet" href="{% static 'ui/premium.css' %}"><script defer src="{% static 'ui/premium.js' %}"></script><link rel="stylesheet" href="{% static 'ui/workspace.css' %}"><script defer src="{% static 'ui/booking-workspace.js' %}"></script><link rel="stylesheet" href="{% static 'ui/reference.css' %}?v=20261028"><link rel="stylesheet" href="{% static 'ui/reference-match.css' %}?v=20261028-2"><link rel="stylesheet" href="{% static 'ui/structure-layout.css' %}?v=pos-server-layout-1"><style>svg.icon,svg.admin-icon,svg.staff-icon{width:1.25em;height:1.25em;flex-shrink:0;fill:none;stroke:currentColor;stroke-width:1.8}svg.svg-defs,svg.staff-icon-defs{position:absolute;width:0;height:0;overflow:hidden}</style></head>
+<link rel="stylesheet" href="{% static 'ui/product-polish.css' %}"><link rel="stylesheet" href="{% static 'ui/premium.css' %}"><script defer src="{% static 'ui/premium.js' %}"></script><link rel="stylesheet" href="{% static 'ui/workspace.css' %}"><script defer src="{% static 'ui/booking-workspace.js' %}"></script><link rel="stylesheet" href="{% static 'ui/reference.css' %}?v=20261028"><link rel="stylesheet" href="{% static 'ui/reference-match.css' %}?v=20261028-2"><link rel="stylesheet" href="{% static 'ui/structure-layout.css' %}?v=pos-server-layout-1"><style>svg.icon,svg.admin-icon,svg.staff-icon{width:1.25em;height:1.25em;flex-shrink:0;fill:none;stroke:currentColor;stroke-width:1.8}svg.svg-defs,svg.staff-icon-defs{position:absolute;width:0;height:0;overflow:hidden}</style><link rel="stylesheet" href="{% static 'ui/typography.css' %}">{% if admin_page == "ai-inventory" %}<script defer src="{% static 'ui/inventory-forecast-v5.js' %}"></script>{% endif %}
+</head>
 <body data-admin-page="{{ admin_page|default:'' }}">
   {{ admin_identity|json_script:"admin-identity" }}
   {{ dishes|json_script:"restaurant-catalog" }}

@@ -1,4 +1,4 @@
-"""Business roles live in Django Group; is_staff is never a business role."""
+﻿"""Business roles live in Django Group; is_staff is never a business role."""
 from functools import wraps
 from django.contrib.auth.views import redirect_to_login
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -20,7 +20,7 @@ MANAGER_PERMISSIONS={
     'view_stockreceipt','add_stockreceipt','change_stockreceipt','view_stockissue','add_stockissue','change_stockissue','view_stockmovement',
 }
 
-MODULE07_MODELS=('topping','combo','comboitem','promotion','review','restaurantinfo','position','employee','shift','workschedule','attendance','payrollperiod','payroll')
+MODULE07_MODELS=('topping','combo','comboitem','review','restaurantinfo','position','employee','shift','workschedule','attendance','payrollperiod','payroll')
 MANAGER_PERMISSIONS.update(f'{action}_{model}' for model in MODULE07_MODELS for action in ('view','add','change'))
 MANAGER_PERMISSIONS.add('delete_comboitem')
 
@@ -44,11 +44,55 @@ def is_admin(user):
 
 def has_capability(user, permission):
     role = get_role(user)
-    return role == 'ADMIN' or (role in ('MANAGER', 'STAFF') and user.has_perm(permission))
+    return _allowed(user, role, permission)
+
+
+def _allowed(user, role, permission):
+    if permission in {'customers.add_promotion','customers.change_promotion','customers.delete_promotion','customers.view_promotion'}:
+        return False
+    if role == 'ADMIN':
+        return True
+    if role not in ('MANAGER', 'STAFF') or not user.has_perm(permission):
+        return False
+    if role == 'STAFF' and permission in {'customers.add_invoice', 'customers.add_payment', 'customers.change_payment', 'customers.view_payment'}:
+        employee = getattr(user, 'employee', None)
+        if not employee or employee.position.name.casefold() != 'thu ngân':
+            return user.user_permissions.filter(content_type__app_label='customers',
+                                                codename=permission.split('.')[1]).exists()
+    return True
+
+
+def can_change_kitchen(user):
+    if not all(has_capability(user, f'customers.{name}') for name in ('change_order','change_orderitem')):
+        return False
+    employee = getattr(user, 'employee', None)
+    if get_role(user) != 'STAFF' or not employee or employee.position.name.casefold() == 'bếp':
+        return True
+    return user.user_permissions.filter(content_type__app_label='customers', codename='change_orderitem').exists()
+
+
+def scope_service_orders(queryset, user):
+    from django.conf import settings
+    from django.db.models import Q
+
+    employee = getattr(user, 'employee', None)
+    if get_role(user) != 'STAFF' or not employee or employee.position.name not in settings.TABLE_SERVICE_POSITIONS:
+        return queryset
+    from .service_dispatch import live_assignments
+    current = live_assignments().filter(work_schedule__employee=employee).values('order_id')
+    return queryset.filter(Q(created_by=user) | Q(pk__in=current)
+        | Q(status__in=['COMPLETED','CANCELLED'], service_assignments__work_schedule__employee=employee)).distinct()
+
+
+def require_order_scope(order, user):
+    from .models import Order
+    if not scope_service_orders(Order.objects.filter(pk=order.pk), user).exists():
+        raise PermissionDenied
 
 
 def can_manage(user):
-    return get_role(user) in ('ADMIN', 'MANAGER') or (get_role(user) == 'STAFF' and any(has_capability(user,'customers.'+permission) for permission in BUSINESS_VIEW_PERMISSIONS))
+    role = get_role(user)
+    return role in ('ADMIN', 'MANAGER') or (role == 'STAFF' and any(user.has_perm('customers.' + permission) for permission in BUSINESS_VIEW_PERMISSIONS))
 
 
 def role_required(*roles):
@@ -91,32 +135,33 @@ def assign_role(user, role):
 
 
 def management_access(user):
-    role=get_role(user)
-    def cap(permission):
-        return role=='ADMIN' or (role in ('MANAGER','STAFF') and user.has_perm(permission))
+    # Reuse this decision only within this call; never cache roles across requests.
+    role = get_role(user)
+    def allowed(permission):
+        return _allowed(user, role, permission)
     access = {
-        'role': role, 'is_admin': (role=='ADMIN'),
-        'view_menu': cap( 'customers.view_menuitem'),
-        'add_menu': cap( 'customers.add_menuitem'),
-        'change_menu': cap( 'customers.change_menuitem'),
-        'view_areas': cap( 'customers.view_area'),
-        'view_tables': cap( 'customers.view_restauranttable'),
-        'view_bookings': cap( 'customers.view_booking'),
-        'view_orders':cap('customers.view_order'),
-        'view_kitchen':cap('customers.view_order') and cap('customers.view_orderitem'),
-        'view_payments':cap('customers.view_invoice'),
-        'view_ingredients':cap('customers.view_ingredient'),
-        'view_suppliers':cap('customers.view_supplier'),
-        'view_recipes':cap('customers.view_recipeingredient'),
-        'view_transactions':cap('customers.view_stockmovement'),
-        'view_stock_alerts':cap('customers.view_ingredient'),
+        'role': role, 'is_admin': role == 'ADMIN',
+        'view_menu': allowed( 'customers.view_menuitem'),
+        'add_menu': allowed( 'customers.add_menuitem'),
+        'change_menu': allowed( 'customers.change_menuitem'),
+        'view_areas': allowed( 'customers.view_area'),
+        'view_tables': allowed( 'customers.view_restauranttable'),
+        'view_bookings': allowed( 'customers.view_booking'),
+        'view_orders':allowed('customers.view_order'),
+        'view_kitchen':allowed('customers.view_order') and allowed('customers.view_orderitem'),
+        'view_payments':allowed('customers.view_invoice'),
+        'view_ingredients':allowed('customers.view_ingredient'),
+        'view_suppliers':allowed('customers.view_supplier'),
+        'view_recipes':allowed('customers.view_recipeingredient'),
+        'view_transactions':allowed('customers.view_stockmovement'),
+        'view_stock_alerts':allowed('customers.view_ingredient'),
     }
-    access.update({key:cap('customers.view_'+model) for key,model in {'toppings':'topping','combos':'combo','combo-items':'comboitem','promotions':'promotion','reviews':'review','restaurant-info':'restaurantinfo','employees':'employee','positions':'position','shifts':'shift','schedules':'workschedule','attendance':'attendance','payroll':'payroll','periods':'payrollperiod'}.items()})
-    access.update({key:cap('customers.'+permission) for key,permission in {'purchase-orders':'view_purchaseorder','food-cost':'view_recipeingredient','loyalty':'view_customerloyalty','audit-log':'view_auditlog','waitlist':'view_bookingwaitlist','booking-operations':'view_booking','transfer-table':'transfer_table'}.items()})
-    access['loyalty']=access['loyalty'] and role in ('ADMIN','MANAGER')
+    access.update({key:allowed('customers.view_'+model) for key,model in {'toppings':'topping','combos':'combo','combo-items':'comboitem','reviews':'review','restaurant-info':'restaurantinfo','employees':'employee','positions':'position','shifts':'shift','schedules':'workschedule','attendance':'attendance','payroll':'payroll','periods':'payrollperiod'}.items()})
+    access.update({key:allowed('customers.'+permission) for key,permission in {'purchase-orders':'view_purchaseorder','food-cost':'view_recipeingredient','loyalty':'view_customerloyalty','audit-log':'view_auditlog','waitlist':'view_bookingwaitlist','booking-operations':'view_booking','transfer-table':'transfer_table'}.items()})
     access['messages']=role in ('ADMIN','MANAGER','STAFF')
     access['reports']=role in ('ADMIN','MANAGER')
-    access['ai-schedule']=role in ('ADMIN','MANAGER') and all(cap('customers.'+p) for p in ('view_workschedule','add_workschedule','change_workschedule'))
+    access['ai-schedule']=role in ('ADMIN','MANAGER') and all(allowed('customers.'+p) for p in ('view_workschedule','add_workschedule','change_workschedule'))
+    access['recommendation-demo']=role in ('ADMIN','MANAGER') and allowed('customers.view_order') and allowed('customers.view_menuitem')
     for page in ['ai-dashboard','ai-forecast','ai-inventory','ai-faces']:
         access[page]=role in ('ADMIN','MANAGER')
     return access

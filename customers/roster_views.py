@@ -8,7 +8,7 @@ from django.http import HttpResponse
 from django.shortcuts import render,redirect,get_object_or_404
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods
-from .models import Employee,Position,Shift,RosterWeek,ShiftRegistration
+from .models import Employee,Position,Shift,RosterWeek,RosterShiftRegistration
 from .rbac import role_required
 from .ga_service import require_ga
 from .roster_service import monday,validate_rules,save_registration,preview_roster,apply_roster
@@ -64,7 +64,7 @@ def registration(request):
     start=monday(timezone.localdate())+timedelta(days=7)
     week=RosterWeek.objects.filter(start_date=start).first()
     if not week:return render(request,'staff/roster_registration.html',{'week_unopened':True,'start':start})
-    current=ShiftRegistration.objects.filter(employee=employee,week=week).first()
+    current=RosterShiftRegistration.objects.filter(employee=employee,week=week).first()
     form=RegistrationForm(request.POST or None,week=week,initial_availability=current.availability if current else {})
     if request.method=='POST':
         try:

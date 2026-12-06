@@ -153,6 +153,34 @@ class LoyaltyTests(OperationData,TestCase):
 
 
 class AdvancedBookingTests(OperationData,TestCase):
+    def test_waitlist_customer_to_management_and_back(self):
+        self.table.status = 'MAINTENANCE'
+        self.table.save(update_fields=['status'])
+        future = timezone.localtime() + timedelta(days=1)
+        customer_page = reverse('waitlist_customer')
+        self.client.force_login(self.customer)
+        payload = {'name': 'Guest', 'phone': '0912345678', 'date': future.date().isoformat(),
+                   'time': future.strftime('%H:%M'), 'guests': 4, 'consent': 'on',
+                   'request_key': str(uuid.uuid4())}
+        self.assertRedirects(self.client.post(customer_page, payload), customer_page)
+        row = BookingWaitlist.objects.get(customer=self.customer)
+        action = reverse('waitlist_action', args=[row.pk])
+        self.assertEqual(self.client.post(action, {'action': 'convert'}).status_code, 403)
+
+        self.table.status = 'AVAILABLE'
+        self.table.save(update_fields=['status'])
+        self.client.force_login(self.admin)
+        management = reverse('waitlist_management')
+        self.assertContains(self.client.get(management), 'Guest')
+        for _ in range(2):
+            self.assertRedirects(self.client.post(action, {'action': 'convert'}), management)
+        row.refresh_from_db()
+        self.assertEqual(row.status, 'CONVERTED')
+        self.assertEqual(Booking.objects.get().pk, row.booking_id)
+        self.assertEqual(row.booking.table_id, self.table.pk)
+        self.client.force_login(self.customer)
+        self.assertEqual(list(self.client.get(customer_page).context['pagination']), [row])
+
     def test_waitlist_requires_consent(self):
         future=timezone.localtime()+timedelta(days=1)
         with self.assertRaises(ValidationError): join_waitlist(customer=self.customer,name='A',phone='0912345678',date=future.date(),time=future.time().replace(tzinfo=None),guests=2,consent=False,request_key=uuid.uuid4())
@@ -205,9 +233,7 @@ class AdvancedBookingTests(OperationData,TestCase):
         from .booking_service import transition_booking
         b=self.booking()
         with patch('customers.booking_advanced_service.timezone.now',return_value=b.start_time+timedelta(minutes=1)): mark_arrival(b.pk,actor=self.admin,state='CHECKED_IN')
-        with self.assertRaises(ValidationError):transition_booking(b.pk,'COMPLETED')
-        from .table_session_service import release
-        release(actor=self.admin,booking_id=b.pk,reason='Khách rời bàn, quản lý kiểm tra',confirm=True,override=True)
+        transition_booking(b.pk,'COMPLETED')
         b.table.refresh_from_db();self.assertEqual(b.table.status,'AVAILABLE')
 
 

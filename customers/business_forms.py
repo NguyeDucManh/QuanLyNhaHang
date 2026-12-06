@@ -43,6 +43,7 @@ class RequestForm(forms.Form):
 
 
 class OrderForm(RequestForm):
+    open_qr_session=forms.BooleanField(label='Mở phục vụ QR tại bàn (có thể để trống món)', required=False)
     customer=forms.ModelChoiceField(label='Khách hàng (không bắt buộc)',queryset=User.objects.filter(is_active=True),required=False)
     order_type=forms.ChoiceField(label='Hình thức',choices=Order.Type.choices)
     table=forms.ModelChoiceField(label='Bàn (đơn tại bàn)',queryset=RestaurantTable.objects.filter(is_active=True,area__is_active=True).exclude(status='MAINTENANCE'),required=False)
@@ -51,7 +52,8 @@ class OrderForm(RequestForm):
 
 class OrderLineForm(forms.Form):
     from .models import Topping
-    toppings=forms.ModelMultipleChoiceField(label='Topping (backend kiểm tra phù hợp món)',queryset=Topping.objects.filter(is_available=True),required=False)
+    toppings=forms.ModelMultipleChoiceField(label='Topping',queryset=Topping.objects.filter(is_available=True),
+                                            required=False, widget=forms.CheckboxSelectMultiple)
     menu_item=forms.ModelChoiceField(label='Món',empty_label='— Chọn món —',queryset=MenuItem.objects.filter(is_available=True,category__is_active=True,price__isnull=False))
     quantity=forms.IntegerField(label='Số lượng',min_value=1,max_value=1000)
     note=forms.CharField(label='Ghi chú món',required=False,max_length=250)
@@ -89,5 +91,6 @@ class CustomerPaymentForm(RequestForm):
 
 
 OrderLines=formset_factory(OrderLineForm,extra=1,min_num=1,validate_min=True,max_num=100,validate_max=True,absolute_max=100)
+QRSessionLines=formset_factory(OrderLineForm,extra=1,max_num=100,validate_max=True,absolute_max=100)
 ReceiptLines=formset_factory(ReceiptLineForm,extra=1,min_num=1,validate_min=True,max_num=100,validate_max=True,absolute_max=100)
 IssueLines=formset_factory(StockLineForm,extra=1,min_num=1,validate_min=True,max_num=100,validate_max=True,absolute_max=100)

@@ -10,6 +10,12 @@ def route(text,memory=None):
     text=normalize(text); memory=memory or {}
     if any(w in text for w in ['thoi tiet','chinh tri','bitcoin','bong da','lap trinh','tong thong']): return 'OUT_OF_SCOPE'
     if any(w in text for w in ['huong dan','cach su dung','cach xem','cach dat']): return 'WEBSITE_HELP'
+    if re.search(r'\b(?:lan truoc|mon thuong goi|mon tung goi)\b', text):
+        return 'MY_DISH_HISTORY'
+    if re.search(r'\b(?:uu dai thanh vien|hang thanh vien|(?:member|silver|gold|vip).*giam)\b', text):
+        return 'MY_MEMBERSHIP'
+    if re.search(r'\b(?:mon ban chay|an kem|(?:hai|2) nguoi an|bua an day du)\b', text):
+        return 'MENU_RECOMMENDATION'
     if 'hoa don' in text: return 'MY_PAYMENT_STATUS'
     if re.search(r'\b(don|don hang)\s+(?:cua\s+)?toi\b',text) and not re.search(r'tra tien|thanh toan',text): return 'MY_ORDER_STATUS'
     if re.search(r'\b(tra tien|tra roi|thanh toan|tien da tra)\b',text): return 'MY_PAYMENT_STATUS'
@@ -20,6 +26,8 @@ def route(text,memory=None):
     if re.search(r'\b(dat ban|dat cho|con ban)\b',text) and not re.search(r'chinh sach|huy|cua toi',text): return 'BOOKING_AVAILABILITY'
     if memory.get('pending')=='BOOKING_AVAILABILITY' and re.search(r'\d|mai|hom nay|sang|toi',text): return 'BOOKING_AVAILABILITY'
     if re.search(r'\b(mon thu|mon so)\s*\d+',text): return 'MENU_PRICE' if re.search(r'gia|bao nhieu',text) else 'MENU_DETAIL'
+    from customers.ai.menu_preferences import preference_intent
+    if preference_intent(text, memory): return 'MENU_RECOMMENDATION'
     if re.search(r'\b(goi y|de xuat)\b',text): return 'MENU_RECOMMENDATION'
     if re.search(r'\b(duoi|tren|tu)\s*\d',text): return 'MENU_SEARCH'
     if re.search(r'\b(re re|mon re|ngon|an gi)\b',text): return 'MENU_RECOMMENDATION'
@@ -30,7 +38,7 @@ def route(text,memory=None):
         ('MY_BOOKING',['dat ban cua toi','lich dat cua toi','dat ban #']),
         ('BOOKING_POLICY',['chinh sach dat','huy ban','huy dat']),
         ('BOOKING_AVAILABILITY',['con ban','dat ban','dat giup','dat cho']),
-        ('PROMOTION_INFO',['khuyen mai','voucher','uu dai']),('COMBO_INFO',['combo']),
+        ('PROMOTION_INFO',['khuyen mai','voucher','uu dai','membership','thanh vien','hang vip']),('COMBO_INFO',['combo']),
         ('OPENING_HOURS',['mo cua','dong cua','may gio mo']),
         ('MENU_RECOMMENDATION',['goi y','an gi','de xuat mon']),
         ('MENU_PRICE',['gia','bao nhieu','bao nhieu tien']),('MENU_DETAIL',['chi tiet','nguyen lieu','mo ta']),

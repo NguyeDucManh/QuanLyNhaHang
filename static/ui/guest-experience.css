@@ -1,0 +1,81 @@
+.guest-experience { --club-green:#103d31; --club-ink:#17382e; --club-muted:#655d50; --club-cream:#f8f5ed; --club-border:#e5ded0; width:min(1200px,100%); margin:auto; padding:clamp(16px,3vw,32px) clamp(14px,3vw,32px) 96px; display:grid; gap:26px; color:var(--club-ink); }
+.guest-experience [hidden] { display:none !important; }
+.guest-experience h1,.guest-experience h2,.guest-experience h3,.guest-experience p { margin:0; }
+.guest-experience h2 { margin-bottom:.5rem; }
+.guest-experience p + p { margin-top:.65rem; }
+.guest-hero { background:linear-gradient(130deg,#083b2e,#174f3d); color:#fff; border:1px solid #426650; border-radius:20px; padding:clamp(22px,4vw,56px); }
+.guest-hero h1 { color:inherit; font-size:clamp(1.85rem,4.2vw,3.45rem); line-height:1.1; text-wrap:balance; }
+.guest-hero p { color:#f3e6cb; margin-top:.75rem; max-width:62ch; }
+.guest-panel,.guest-metrics > div { background:#fff; border:1px solid var(--club-border); border-radius:18px; padding:clamp(14px,2.2vw,26px); box-shadow:0 6px 20px #443a2710; min-width:0; }
+.guest-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(132px,1fr)); gap:12px; margin:0; }
+.guest-metrics dt { color:var(--club-muted); font-size:.9rem; }
+.guest-metrics dd { margin:4px 0 0; color:var(--club-green); font-weight:750; font-size:clamp(1.06rem,2vw,1.55rem); font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.guest-actions,.guest-filters { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-top:16px; }
+.guest-filters button { padding:8px 14px; border:1px solid #c8c2b4; border-radius:999px; background:#fff; color:var(--club-green); cursor:pointer; }
+.guest-filters button[aria-pressed=true] { background:var(--club-green); color:#fff; }
+.guest-experience .floor-legend { margin-block:16px; }
+.guest-experience [data-floor-area] + [data-floor-area] { margin-top:22px; }
+.dine-tables { margin-top:12px; padding:clamp(8px,2vw,22px); display:grid; grid-template-columns:repeat(auto-fit,minmax(min(122px,100%),1fr)); gap:clamp(10px,2.2vw,24px); align-items:start; background:var(--club-cream); border:1px solid var(--club-border); border-radius:16px; }
+.guest-experience [data-state=available] { --table-fill:#e0efe3; --table-edge:#8fb799; }
+.guest-experience [data-state=reserved] { --table-fill:#f6e9cb; --table-edge:#c8a465; }
+.guest-experience [data-state=serving] { --table-fill:#fae5dc; --table-edge:#cd967f; }
+.guest-experience [data-state=maintenance] { --table-fill:#edf0ee; --table-edge:#a8b0ab; }
+.dine-table { background:#fff; border:1px solid var(--table-edge); border-radius:14px; overflow-wrap:anywhere; }
+.dine-table summary { list-style:none; display:grid; justify-items:center; text-align:center; cursor:pointer; padding:12px 6px; gap:5px; }
+.dine-table summary::-webkit-details-marker { display:none; }
+.dine-table summary > span:not(.dine-diagram),.dine-table p { font-size:.83rem; }
+.dine-table p { padding:0 .7rem .7rem; }
+.dine-qr-note { color:var(--club-muted); overflow-wrap:anywhere; }
+.dine-table-qr { display:grid; justify-items:center; gap:8px; padding:0 5px 12px; }
+.dine-table-qr img,.dine-qr-large { background:#fff; aspect-ratio:1; height:auto; image-rendering:pixelated; }
+.dine-table-qr img { width:min(120px,100%); }
+.dine-table-qr .button { min-height:38px; padding:6px 9px; white-space:normal; text-align:center; }
+.dine-qr-dialog { color:var(--club-ink); background:var(--club-cream); border:1px solid #c5a46d; border-radius:20px; padding:18px; width:min(420px,calc(100% - 24px)); max-height:calc(100dvh - 24px); text-align:center; box-shadow:0 18px 48px #082b2380; }
+.dine-qr-dialog::backdrop { background:#102b24b8; }
+.dine-qr-dialog form { display:flex; justify-content:flex-end; }
+.dine-qr-close { border:1px solid #bfa779; border-radius:10px; color:var(--club-green); background:white; padding:7px 12px; }
+.dine-qr-logo { margin:0 auto 10px; }
+.dine-qr-large { width:min(280px,100%); margin:10px auto; }
+.dine-state { padding:3px 7px; border-radius:8px; background:var(--table-fill); }
+.dine-diagram { --chair-columns:3; display:grid; place-items:center; width:94px; height:66px; }
+.dine-diagram[data-capacity="2"] { --chair-columns:1; }
+.dine-diagram[data-capacity="4"] { --chair-columns:2; }
+.dine-diagram[data-capacity="8"] { --chair-columns:4; }
+.dine-diagram > span { grid-area:1/1; }
+.dine-chairs { display:grid; grid-template-columns:repeat(var(--chair-columns),8px); gap:35px 7px; }
+.dine-chairs i { width:8px; height:8px; border-radius:3px; background:var(--table-edge); }
+.dine-surface { width:72px; height:29px; border:1px solid var(--table-edge); border-radius:7px; background:var(--table-fill); }
+.dine-diagram[data-capacity="2"] .dine-surface { width:31px; height:31px; border-radius:50%; }
+.dine-diagram[data-capacity="4"] .dine-surface { width:36px; height:30px; }
+.dine-diagram[data-capacity="8"] .dine-surface { width:83px; border-radius:50%; }
+.guest-experience [data-qr-scanner] { margin-top:12px; }
+.guest-experience [data-qr-scanner] summary { font-weight:bold; cursor:pointer; }
+.guest-experience [data-qr-scanner] video { display:block; width:min(100%,420px); margin-top:10px; border-radius:12px; }
+.loyalty-overview { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.18fr); gap:16px; }
+.loyalty-tiers { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; margin-top:12px; }
+.loyalty-card { --metal:#d9bb83; display:grid; gap:16px; min-width:0; padding:clamp(16px,3vw,30px); color:#fff; background:linear-gradient(125deg,#072b23,#175641); border:1px solid var(--metal); border-radius:20px; box-shadow:0 8px 18px #17382e20; transition:transform 220ms ease; animation:guest-appear 280ms ease both; }
+.loyalty-card:hover { transform:translateY(-3px); }
+.loyalty-card[data-tier=SILVER] { --metal:#8d9b9a; color:#1c3330; background:linear-gradient(120deg,#b5c0bf,#f3f5f3 50%,#c0cac9); }
+.loyalty-card[data-tier=GOLD] { --metal:#b88e46; color:#33250d; background:linear-gradient(120deg,#c5a46d,#f6e7bd 56%,#cfad66); }
+.loyalty-card[data-tier=VIP] { background:linear-gradient(130deg,#101512,#172a23 55%,#0a100e); }
+.loyalty-card h3 { color:inherit; }
+.loyalty-card small { color:inherit; opacity:.88; }
+.loyalty-brand,.loyalty-rank,.loyalty-holder { display:flex; align-items:center; justify-content:space-between; gap:9px; }
+.loyalty-brand { justify-content:flex-start; font-size:.8rem; letter-spacing:.04em; }
+.loyalty-rank > strong { font-size:clamp(2rem,5vw,3.5rem); line-height:1; letter-spacing:.05em; }
+.loyalty-holder { flex-wrap:wrap; overflow-wrap:anywhere; }
+.loyalty-emblem { flex:none; }
+.loyalty-club progress { display:block; margin:10px 0; width:100%; height:14px; accent-color:#1b7757; transform-origin:left; animation:loyalty-progress 550ms ease both; }
+.loyalty-milestones { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); padding:0; list-style:none; gap:4px; text-align:center; font-size:.77rem; }
+.loyalty-milestones small { display:block; }
+.loyalty-milestones [aria-current=step] { color:#146047; font-weight:800; }
+.loyalty-history { list-style:none; margin:0; padding:0; }
+.loyalty-history li { display:flex; justify-content:space-between; gap:12px; padding:14px 0; border-bottom:1px solid var(--club-border); overflow-wrap:anywhere; }
+.loyalty-history li > strong { white-space:nowrap; }
+.loyalty-credit { color:#146047; }.loyalty-debit { color:#963b31; }
+@keyframes guest-appear { from { opacity:0; transform:translateY(7px); } }
+@keyframes loyalty-progress { from { clip-path:inset(0 100% 0 0); } to { clip-path:inset(0); } }
+@media(max-width:800px) { .loyalty-overview { grid-template-columns:1fr; } .loyalty-tiers { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+body:has(.loyalty-club) .chat-launcher { position:relative; inset:auto; margin:12px max(16px,calc((100% - 1136px)/2)) 16px auto; }
+@media(max-width:510px) { .guest-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } .loyalty-emblem { width:28px; } .guest-actions .button { white-space:normal; } }
+@media(prefers-reduced-motion:reduce) { .loyalty-card,.loyalty-club progress { animation:none; transition:none; } .loyalty-card:hover { transform:none; } }

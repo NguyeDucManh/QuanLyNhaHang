@@ -72,6 +72,18 @@ class Review(models.Model):
     class Meta:
         constraints=[models.UniqueConstraint(fields=['order','menu_item'],name='review_order_menu_once'),models.CheckConstraint(condition=models.Q(rating__gte=1,rating__lte=5),name='review_rating_valid')]
 
+class RestaurantReview(models.Model):
+    order = models.OneToOneField('Order', on_delete=models.PROTECT, related_name='restaurant_review')
+    rating = models.PositiveSmallIntegerField(validators=[MinValueValidator(1), MaxValueValidator(5)])
+    comment = models.TextField(max_length=2000, blank=True)
+    is_visible = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=models.Q(rating__range=(1, 5)), name='restaurant_review_rating_valid')]
+
+
 class RestaurantInfo(models.Model):
     name=models.CharField(max_length=150)
     description=models.TextField(blank=True)
@@ -115,6 +127,7 @@ class Shift(models.Model):
     start_time=models.TimeField()
     end_time=models.TimeField()
     required_staff=models.PositiveSmallIntegerField(default=1,validators=[MinValueValidator(1)])
+    required_position = models.ForeignKey(Position, null=True, blank=True, on_delete=models.PROTECT)
     is_active=models.BooleanField(default=True)
     created_at=models.DateTimeField(auto_now_add=True)
     updated_at=models.DateTimeField(auto_now=True)
@@ -142,6 +155,29 @@ class WorkSchedule(models.Model):
         if end<=start: end+=timedelta(days=1)
         return start,end
     def __str__(self): return f'{self.employee} / {self.work_date} / {self.shift}'
+
+class ShiftDemand(models.Model):
+    shift = models.ForeignKey(Shift, on_delete=models.PROTECT)
+    work_date = models.DateField()
+    position = models.ForeignKey(Position, on_delete=models.PROTECT)
+    required_staff = models.PositiveSmallIntegerField(validators=[MinValueValidator(1)])
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=('shift', 'work_date', 'position'), name='shift_demand_once_per_role'),
+            models.CheckConstraint(condition=models.Q(required_staff__gte=1), name='shift_demand_positive'),
+        ]
+
+
+class ShiftRegistration(models.Model):
+    employee = models.ForeignKey(Employee, on_delete=models.CASCADE)
+    shift = models.ForeignKey(Shift, on_delete=models.CASCADE)
+    work_date = models.DateField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=('employee', 'shift', 'work_date'), name='unique_shift_registration')]
+
 
 class Attendance(models.Model):
     employee=models.ForeignKey(Employee,on_delete=models.PROTECT,related_name='attendances')

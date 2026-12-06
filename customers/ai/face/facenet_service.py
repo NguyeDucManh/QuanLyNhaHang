@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import logging
 import threading
 from functools import lru_cache
 import cv2
@@ -8,18 +9,9 @@ from django.core.exceptions import ValidationError
 from customers.ai.artifacts import root, read_json, sha256
 from .runtime import FaceServiceUnavailable, asset_path
 
+logger = logging.getLogger(__name__)
+MIN_FACE_BLUR = 35
 
-def release_unused_heap():
-    """Return already freed glibc pages between native model initializations."""
-    import sys
-    if sys.platform != 'linux':
-        return
-    import ctypes
-    trim = getattr(ctypes.CDLL(None), 'malloc_trim', None)
-    if trim is not None:
-        trim.argtypes = [ctypes.c_size_t]
-        trim.restype = ctypes.c_int
-        trim(0)
 
 def decode_frame(data):
     if not isinstance(data,str) or len(data)>1500000: raise ValidationError('Ảnh quá lớn/không hợp lệ.')
@@ -60,13 +52,10 @@ class FaceNet:
         for name in ['facenet.onnx','face_landmarker.task']:
             if sha256(paths[name])!=manifest[name]['sha256']: raise FaceServiceUnavailable('Model hash không khớp manifest: '+name)
         options=ort.SessionOptions(); options.intra_op_num_threads=1; options.inter_op_num_threads=1
-        options.enable_cpu_mem_arena=False; options.enable_mem_pattern=False
         self.session=ort.InferenceSession(str(paths['facenet.onnx']),options,providers=['CPUExecutionProvider'])
-        release_unused_heap()
         self.model_version=manifest['facenet.onnx']['sha256']
         self.landmarker=vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(base_options=mp.tasks.BaseOptions(model_asset_buffer=paths['face_landmarker.task'].read_bytes()),num_faces=2,output_face_blendshapes=True))
-        self.mp=mp; self.lock=threading.Lock(); self.process_lock=threading.Lock()
-        release_unused_heap()
+        self.mp=mp; self.lock=threading.Lock()
         # MediaPipe uses a ThreadPoolExecutor for its C API. Close before Python
         # shuts down that executor; normal atexit runs too late on Python 3.14.
         threading._register_atexit(self.landmarker.close)
@@ -81,11 +70,20 @@ class FaceNet:
         xs=[p.x for p in landmarks]; ys=[p.y for p in landmarks]
         x1=max(0,int(min(xs)*width)); x2=min(width,int(max(xs)*width))
         y1=max(0,int(min(ys)*height)); y2=min(height,int(max(ys)*height))
-        if min(x2-x1,y2-y1)<80: raise ValidationError('Khuôn mặt quá nhỏ; tiến gần camera.')
+        if min(x2-x1,y2-y1)<80:
+            raise ValidationError('Khuôn mặt quá nhỏ. Hãy tiến gần camera và đặt mặt vào giữa khung.')
         face=rgb[y1:y2,x1:x2]; gray=cv2.cvtColor(face,cv2.COLOR_RGB2GRAY)
         blur=float(cv2.Laplacian(gray,cv2.CV_64F).var()); brightness=float(gray.mean())
-        if blur<35: raise ValidationError('Ảnh quá mờ; giữ camera ổn định.')
-        if not 40<brightness<220: raise ValidationError('Ánh sáng không đạt; điều chỉnh ánh sáng.')
+        if blur < MIN_FACE_BLUR or not 40 < brightness < 220:
+            logger.info(
+                'FaceID quality rejected: blur=%.2f minimum=%d brightness=%.2f face=%dx%d frame=%dx%d',
+                blur, MIN_FACE_BLUR, brightness, x2-x1, y2-y1, width, height,
+            )
+            if brightness <= 40:
+                raise ValidationError('Khuôn mặt thiếu sáng. Hãy hướng mặt về phía nguồn sáng và tránh ngược sáng.')
+            if brightness >= 220:
+                raise ValidationError('Khuôn mặt quá sáng. Hãy tránh ánh sáng chiếu trực tiếp vào mặt.')
+            raise ValidationError('Ảnh quá mờ. Hãy giữ camera ổn định, lau ống kính và chờ camera lấy nét.')
         nose=landmarks[1]; left=landmarks[234]; right=landmarks[454]
         yaw=(nose.x-(left.x+right.x)/2)/max(abs(right.x-left.x),.001)
         if abs(yaw)>.38: raise ValidationError('Quay đầu quá xa; nhìn gần thẳng vào camera.')
@@ -109,6 +107,5 @@ class FaceNet:
         return output/norm
 
     def process(self,data):
-        with self.process_lock:
-            image,digest=decode_frame(data); face,quality=self.analyze(image)
-            return self.embedding(face),quality,digest
+        image,digest=decode_frame(data); face,quality=self.analyze(image)
+        return self.embedding(face),quality,digest

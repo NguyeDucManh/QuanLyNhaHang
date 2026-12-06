@@ -4,6 +4,7 @@ from django.contrib.auth import login, logout
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import AuthenticationForm
 from django.http import JsonResponse
+from django.urls import reverse
 from django.shortcuts import redirect, render, get_object_or_404
 from django.views.decorators.http import require_POST
 from .menu_service import get_dishes, get_categories, menu_items, serialize_item, session_cart, format_money, booking_cart_preview
@@ -30,16 +31,23 @@ def home(request):
     dishes = get_dishes()
     from django.utils.functional import SimpleLazyObject
     def load_suggestions():
-        from .ai.hybrid_service import recommend
-        result = recommend(request.user, n=4)
-        return [{**serialize_item(row['item']), 'recommendation_reason': row['reason']}
+        from .ai.hybrid_service import operational_recommend
+        result = operational_recommend(request.user, n=4)
+        return [{**row['dish'], 'recommendation_reason': row['reason']}
                 for row in result['recommendations']]
     # Preserve the context without loading ML when the template only renders its link.
     suggestions = SimpleLazyObject(load_suggestions)
-    from .models import Combo,Promotion,RestaurantInfo,Review
-    from django.utils import timezone
-    now=timezone.now()
-    return render(request, "customer/home.html", {"featured": dishes[:4], "suggestions": suggestions, "page": "home",'home_combos':Combo.objects.filter(is_active=True)[:3],'home_promotions':Promotion.objects.filter(is_active=True,start_at__lte=now,end_at__gte=now)[:3],'home_info':RestaurantInfo.objects.filter(is_active=True).first(),'home_reviews':Review.objects.filter(is_visible=True).select_related('customer','menu_item').order_by('-created_at')[:3]})
+    from django.db.models import Avg, Count
+    from .membership_service import policy
+    from .models import Combo, RestaurantReview
+    reviews = RestaurantReview.objects.filter(is_visible=True)
+    return render(request, 'customer/home.html', {
+        'featured': dishes[:4], 'suggestions': suggestions, 'page': 'home',
+        'home_combos': Combo.objects.filter(is_active=True).prefetch_related('items__menu_item').order_by('pk')[:3],
+        'home_tiers': policy()[0],
+        'restaurant_review_summary': reviews.aggregate(average=Avg('rating'), total=Count('pk')),
+        'restaurant_reviews': reviews.select_related('order__customer').order_by('-pk')[:3],
+    })
 
 
 def normalize(value):
@@ -64,8 +72,20 @@ def menu(request):
     sort=request.GET.get('sort','catalog')
     if sort in ['price_asc','price_desc','name']:
         dishes.sort(key=(lambda d:(d['price'] is None,d['price'] or 0)) if sort in ['price_asc','price_desc'] else lambda d:d['name'],reverse=sort=='price_desc')
-    from .customer_booking_workspace import menu_context
-    return render(request, "customer/menu.html", {"dishes": dishes, "categories": get_categories(), "category": category, "query": query, "page": "menu", **menu_context(request)})
+    from .customer_booking_workspace import cart_preview, menu_context
+    from .table_qr import table_context
+    qr = table_context(request)
+    mode = {**qr, **cart_preview(request)} if qr.get('qr_table') else {**menu_context(request), **qr}
+    from .ai.hybrid_service import operational_recommend
+    suggestions = []
+    if not (query or category or filters):
+        suggestions = contextual_dishes(request) if qr.get('qr_table') or mode.get('booking_menu') else []
+        if not suggestions:
+            suggestions = [row['dish'] for row in operational_recommend(request.user, n=4)['recommendations']]
+    response = render(request, "customer/menu.html", {"dishes": dishes, "categories": get_categories(), "category": category, "query": query, "page": "menu", "suggestions": suggestions, **mode})
+    if request.session.get('table_qr'):
+        response['Cache-Control'] = 'no-store'
+    return response
 
 
 def login_view(request):
@@ -74,6 +94,11 @@ def login_view(request):
     form = AuthenticationForm(request, data=request.POST if request.method == "POST" else None)
     if request.method == "POST" and form.is_valid():
         login(request, form.get_user())
+        if get_role(form.get_user()) == 'CUSTOMER':
+            from django.utils.http import url_has_allowed_host_and_scheme
+            next_url = request.GET.get('next')
+            if next_url and url_has_allowed_host_and_scheme(next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure()):
+                return redirect(next_url)
         return redirect(role_home(form.get_user()))
     return render(request, "customer/auth/login.html", {"form": form, "page": "login"})
 
@@ -111,19 +136,33 @@ def management(request):
         return render(request,'staff/dashboard.html',{**dashboard(request), **workspace(request)})
     from .rbac import management_access
     access = management_access(request.user)
+    from .control_center import snapshot
+    control=snapshot(request)
+    if request.GET.get('control_data')=='1':
+        from django.http import JsonResponse
+        from django.template.loader import render_to_string
+        control['fragment']=render_to_string('admin/dashboard/control_content.html',{'control_center':control})
+        response=JsonResponse(control)
+        response['Cache-Control']='no-store'
+        return response
     return render(request, 'admin/dashboard.html', {
         'admin_page': 'dashboard',
         'admin_identity': {'name': request.user.get_full_name() or request.user.username},
         'dishes': get_dishes(include_unavailable=True) if access['view_menu'] else [],
         'rbac_access': access,
+        'control_center':control,
     })
 
 
 @role_required('ADMIN', 'MANAGER', 'STAFF')
 def staff_home(request):
-    from .staff_portal import dashboard
-    from .pos_presentation import workspace
-    return render(request, 'staff/dashboard.html',{**dashboard(request), **workspace(request)})
+    from .staff_portal import dashboard, operations_summary
+    if request.GET.get('view') == 'pos' or {'table', 'scope', 'assigned'} & request.GET.keys():
+        from .pos_presentation import workspace
+        return render(request, 'staff/dashboard.html', workspace(request))
+    return render(request, 'staff/overview_workspace.html', {
+        **dashboard(request), 'operations': operations_summary(request),
+    })
 
 
 @login_required
@@ -135,10 +174,49 @@ def profile(request):
     form=Form(request.POST if request.method=='POST' else None,instance=request.user)
     if request.method=='POST' and form.is_valid():
         user=form.save(commit=False);user.save(update_fields=['first_name','last_name','email']);messages.success(request,'Đã cập nhật thông tin cá nhân.');return redirect('customer_profile')
-    return render(request, 'staff/profile.html' if get_role(request.user)=='STAFF' else 'customer/account/profile.html',{'staff_page':'profile','profile_form':form})
+    role = get_role(request.user)
+    context = {'staff_page': 'profile', 'profile_form': form}
+    if role == 'CUSTOMER':
+        from . import membership_service
+        from .ai.hybrid_service import operational_recommend
+        profile = operational_recommend(request.user, audit=True, evaluate_models=False)
+        context.update(member=membership_service.status(request.user.pk),
+                       discounts_enabled=membership_service.enabled(),
+                       favorite_dishes=profile['favorites'],
+                       recent_dishes=profile['history'][:5])
+    return render(request, 'staff/profile.html' if role == 'STAFF' else 'customer/account/profile.html', context)
+
+
+@login_required
+def account_password_change(request):
+    from django.contrib.auth import update_session_auth_hash
+    from django.contrib.auth.forms import PasswordChangeForm
+
+    form = PasswordChangeForm(request.user, request.POST if request.method == 'POST' else None)
+    if request.method == 'POST' and form.is_valid():
+        update_session_auth_hash(request, form.save())
+        messages.success(request, 'Đã đổi mật khẩu.')
+        return redirect('customer_profile')
+    return render(request, 'customer/account/password_change.html', {'form': form})
 
 
 def cart(request):
+    from .table_qr import table_context
+    suggestions = contextual_dishes(request)
+    qr = table_context(request, checkout=True)
+    if qr.get('qr_table'):
+        from .customer_booking_workspace import cart_preview
+        from .membership_service import quote
+        preview = cart_preview(request)
+        rows = preview['selected_food']
+        response = render(request, "customer/cart.html", {
+            "rows": rows, "total": preview['food_total'], "combo_rows": preview['combo_rows'],
+            "cart_errors": preview['cart_errors'], "qr_cart_count": preview['food_count'],
+            "has_unpriced": any(dish['price'] is None for dish in rows),
+            "membership_quote": quote(request.user, preview['cart_subtotal']), "page": "cart", "suggestions": suggestions, **qr,
+        })
+        response['Cache-Control'] = 'no-store'
+        return response
     quantities = session_cart(request)
     rows = []
     dishes = get_dishes()
@@ -152,8 +230,9 @@ def cart(request):
             rows.append({**dish, "quantity": quantity, "subtotal": format_money(dish["price"] * quantity) + " ₫" if dish["price"] is not None else "Liên hệ"})
     from .module07_cart import enrich_preview
     preview=enrich_preview(request,rows)
-    from .membership_service import quote
-    return render(request, "customer/cart.html", {"membership_quote":quote(request.user,preview['total']),"rows": preview['rows'], "total": format_money(preview['total']), "combo_rows":preview['combo_rows'], "cart_errors":preview['errors'], "has_unpriced": any(d["price"] is None for d in rows), "page": "cart"})
+    response = render(request, "customer/cart.html", {"rows": preview['rows'], "total": format_money(preview['total']), "combo_rows":preview['combo_rows'], "cart_errors":preview['errors'], "has_unpriced": any(d["price"] is None for d in rows), "page": "cart", "suggestions": suggestions, **qr})
+    response['Cache-Control'] = 'no-store'
+    return response
 
 
 @require_POST
@@ -201,11 +280,35 @@ def update_cart(request, dish_id):
         return JsonResponse({"food_count": preview["food_count"], "food_total": preview["food_total"], "count": sum(quantities.values()), "message": "Đã cập nhật giỏ món."})
     if request.POST.get("return_to") == "booking_menu":
         return redirect("/menu/?from=booking")
-    return redirect("customer_booking" if request.POST.get('return_to') == 'booking' else "customer_cart")
+    if request.POST.get('return_to') == 'booking':
+        return redirect(reverse('customer_booking') + '?view=new')
+    return redirect('customer_cart')
 
 
-@login_required
 def booking(request):
+    if request.method == 'GET' and not request.GET:
+        upcoming = []
+        if request.user.is_authenticated:
+            from django.utils import timezone
+            from .models import Booking
+            upcoming = Booking.objects.filter(user=request.user, end_time__gte=timezone.now()).exclude(
+                status='CANCELLED',
+            ).order_by('start_time')[:3]
+        return render(request, 'customer/service_choice.html', {'page': 'booking', 'upcoming': upcoming})
+    if request.method == 'GET' and request.GET.get('view') == 'dine-in':
+        from .table_qr import table_context
+        if table_context(request).get('qr_table'):
+            return redirect('customer_menu')
+        from .booking_workspace import dine_in_floor
+        response = render(request, 'customer/dine_in.html', {'page': 'booking', **dine_in_floor()})
+        response['Cache-Control'] = 'no-store'
+        return response
+    if (request.GET.get('view') == 'new' or request.method == 'POST') and request.session.get('table_qr'):
+        from .table_qr import restore_regular_cart
+        restore_regular_cart(request)
+    if not request.user.is_authenticated and (request.method != 'GET' or request.GET.get('view') in ('mine', 'success') or 'tab' in request.GET):
+        from django.contrib.auth.views import redirect_to_login
+        return redirect_to_login(request.get_full_path())
     from .customer_booking_workspace import workspace
     return workspace(request)
 
@@ -216,18 +319,48 @@ def cancel_booking(request, booking_id):
     from .models import Booking
     from .booking_service import transition_booking
     reservation = get_object_or_404(Booking, pk=booking_id, user=request.user)
+    deposit=getattr(reservation,'deposit',None)
+    if deposit and deposit.status=='SUCCEEDED' and reservation.status!='CANCELLED' and request.POST.get('accept_forfeit')!='1':
+        messages.error(request,'Hủy đặt bàn sẽ mất toàn bộ tiền cọc đã thanh toán. Vui lòng xác nhận điều kiện trước khi hủy.')
+        return redirect(reverse('customer_booking') + '?view=mine')
     try:
-        transition_booking(reservation.pk, Booking.Status.CANCELLED, owner=request.user)
+        transition_booking(reservation.pk, Booking.Status.CANCELLED, owner=request.user,accept_forfeit=request.POST.get('accept_forfeit')=='1')
     except ValidationError as exc:
         messages.error(request, ' '.join(exc.messages))
     else:
-        messages.success(request, f'Đã hủy đặt bàn #{reservation.pk}. Khung giờ đã giữ được giải phóng.')
+        messages.success(request, f'Đã hủy đặt bàn #{reservation.pk}. Khung giờ đã giữ được giải phóng.'+(' Tiền cọc đã thanh toán không được hoàn lại.' if deposit and deposit.status=='SUCCEEDED' else ''))
     if getattr(reservation,'deposit',None): return redirect('booking_deposit',pk=reservation.pk)
-    return redirect('customer_booking')
+    return redirect(reverse('customer_booking') + '?view=mine')
+
+
+@login_required
+@require_POST
+def rebook_booking(request,booking_id):
+    from .customer_booking_workspace import DRAFT_KEY
+    from .models import Booking
+    source=get_object_or_404(Booking.objects.prefetch_related('preorder_items__menu_item__category'),pk=booking_id,user=request.user)
+    request.session[DRAFT_KEY]={'owner':request.user.pk,'fields':{'name':source.name,'phone':source.phone,'guests':str(source.guests),'note':f'Đặt lại từ booking #{source.pk}','date':'','time':''}}
+    request.session.pop('booking_confirmation',None)
+    if request.POST.get('copy_food')=='1':
+        cart={};skipped=False
+        for line in source.preorder_items.all():
+            item=line.menu_item
+            if item.is_available and item.category.is_active and item.price is not None and not line.extras:
+                cart[str(item.pk)]=min(99,cart.get(str(item.pk),0)+line.quantity)
+            else: skipped=True
+        request.session['cart']=cart
+        request.session['topping_cart']={};request.session['combo_cart']={}
+        if skipped: messages.warning(request,'Một số món hoặc tùy chọn cũ không thể dùng lại. Vui lòng kiểm tra và chọn lại trong thực đơn.')
+    messages.info(request,'Đã chuẩn bị bản nháp đặt lại. Chọn ngày giờ mới, kiểm tra món và giá hiện tại trước khi gửi. Tiền cọc cũ không chuyển sang đơn mới.')
+    return redirect(reverse('customer_booking')+'?view=new')
 
 
 def about(request):
     return render(request, "customer/about.html", {"page": "about"})
+
+
+def membership_overview(request):
+    return redirect('loyalty_customer', permanent=True)
 
 
 def offers(request):
@@ -238,10 +371,26 @@ def offers(request):
 def food_detail(request, dish_id):
     item = get_object_or_404(menu_items(), pk=dish_id)
     dish = serialize_item(item)
-    related = [serialize_item(other) for other in menu_items().filter(category=item.category).exclude(pk=item.pk)[:4]]
+    related = contextual_dishes(request, anchor=item.pk, strategy='similar')
+    pairing = contextual_dishes(request, anchor=item.pk, skip=[row['id'] for row in related])
     from django.db.models import Avg
     from .customer_booking_workspace import menu_context
-    return render(request, "customer/food-detail.html", {"dish": dish, "related": related,'recipe_summary':item.recipe_lines.select_related('ingredient'), "toppings":item.toppings.filter(is_available=True), "rating":item.reviews.filter(is_visible=True).aggregate(n=Avg('rating'))['n'], "page": "menu", **menu_context(request)})
+    return render(request, "customer/food-detail.html", {"dish": dish, "related": related, "pairing": pairing,'recipe_summary':item.recipe_lines.select_related('ingredient'), "toppings":item.toppings.filter(is_available=True), "rating":item.reviews.filter(is_visible=True).aggregate(n=Avg('rating'))['n'], "page": "menu", **menu_context(request)})
+
+
+def contextual_dishes(request, *, anchor=None, strategy='pairing', skip=()):
+    from .ai.hybrid_service import operational_recommend
+    from .menu_service import validated_cart_quantities
+    try:
+        cart = validated_cart_quantities(session_cart(request))
+    except ValidationError:
+        cart = {}
+    anchors = [anchor] if anchor else list(cart)
+    if not anchors:
+        return []
+    result = operational_recommend(request.user, n=3, anchors=anchors, strategy=strategy,
+                                    skip=[*cart, *anchors, *skip], cart=cart)
+    return [{**row['dish'], 'recommendation_reason': row['reason']} for row in result['recommendations']]
 
 
 @role_required('ADMIN', 'MANAGER', 'STAFF')

@@ -92,6 +92,23 @@ class AIIntegrationTests(Module07Fixtures,TestCase):
         self.temp=tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup); self.override=override_settings(AI_MODEL_ROOT=Path(self.temp.name)); self.override.enable(); self.addCleanup(self.override.disable)
         self.personnel()
     def request(self,user=None): return SimpleNamespace(user=user or AnonymousUser(),session={})
+    @override_settings(DEFAULT_BOOKING_DURATION_MINUTES=90,BOOKING_DEPOSIT_TIMEOUT_MINUTES=25)
+    def test_chatbot_policy_distinguishes_booking_duration_from_deposit_deadline(self):
+        from .ai.chatbot.rag_service import documents
+        docs,_=documents()
+        policy=next(d['content'] for d in docs if d['source_id']=='booking-window')
+        self.assertIn('90 phút',policy)
+        self.assertIn('25 phút',policy)
+        self.assertIn('Đặt bàn online cần cọc 200.000 ₫',policy)
+        deposit=next(d for d in docs if d['source_id']=='booking-deposit')
+        self.assertEqual(deposit['metadata']['code_source'],'customers/deposit_service.py')
+        self.assertIn('webhook Stripe có chữ ký hợp lệ',deposit['content'])
+        self.assertIn('một lần',deposit['content'])
+        old = {'source_type':'BOOKING_POLICY', 'source_id':'booking-window', 'title':'Cũ',
+               'content':'Cần thanh toán cọc', 'semantic_score':.9, 'chunk_id':0}
+        from .ai.chatbot.rag_service import answer
+        with patch('customers.ai.chatbot.rag_service.retrieve', return_value=([old], {'hyperparameters':{'semantic_threshold':.42}})):
+            self.assertIn('Đặt bàn online cần cọc 200.000 ₫', answer('Đặt bàn', 'BOOKING_POLICY')['answer'])
     def test_research_70_days_provenance_and_no_operational_mutations(self):
         counts=(Order.objects.count(),Ingredient.objects.count(),OrderItem.objects.count()); prepare(end=timezone.localdate()-timedelta(days=1)); daily,meta=dataset('daily'); interactions,_=dataset('interactions')
         self.assertEqual(len(daily),70); self.assertEqual(len(interactions),280); self.assertEqual(meta['synthetic_interactions'],280); self.assertEqual(counts,(Order.objects.count(),Ingredient.objects.count(),OrderItem.objects.count())); self.assertTrue(all(r['source']=='SYNTHETIC' for r in interactions))
@@ -113,6 +130,27 @@ class AIIntegrationTests(Module07Fixtures,TestCase):
         larger=next(r for r in calculate(forecast,demand_increase=20) if r['ingredient'].pk==self.fish.pk); self.assertEqual(larger['predicted_usage'],Decimal('8.4')); self.fish.refresh_from_db(); self.assertEqual(self.fish.current_stock,0)
     def test_inventory_invalid_policy_rejected(self):
         with self.assertRaises(ValueError): calculate({'series':{}},demand_increase=-20)
+    def test_inventory_distinguishes_missing_recipe_and_zero_and_uses_daily_stock_curve(self):
+        from datetime import timedelta
+        from django.utils import timezone
+
+        RecipeIngredient.objects.create(menu_item=self.menu, ingredient=self.fish, quantity_required=Decimal('.25'))
+        Ingredient.objects.filter(pk=self.fish.pk).update(current_stock=Decimal('1.5'))
+        key = f'menu_{self.menu.pk}'
+        def project(values):
+            return next(row for row in calculate({'history_days': 48, 'series': values})
+                        if row['ingredient'].pk == self.fish.pk)
+        missing = project({})
+        self.assertFalse(missing['covered'])
+        self.assertNotIn('recommended_purchase', missing)
+        zero = project({key: [{'predicted': 0}] * 7})
+        self.assertTrue(zero['covered'])
+        self.assertEqual(zero['predicted_usage'], 0)
+        self.assertIsNone(zero['stockout_date'])
+        row = project({key: [{'predicted': n} for n in (0, 4, 4, 0, 0, 0, 0)]})
+        self.assertEqual(row['remaining'][:4], [Decimal('1.5'), Decimal('1.5'), Decimal('.5'), 0])
+        self.assertEqual(row['stockout_date'], timezone.localdate() + timedelta(days=2))
+        self.assertEqual(row['days_left'], Decimal('1.5') / (Decimal(2) / 7))
     def test_chat_price_live_and_memory(self):
         memory={}; request=self.request(); first=respond(f'Giá {self.menu.name}?',memory,request); self.assertIn(self.menu.name,first['answer']); self.menu.price=333; self.menu.save(); second=respond('Giá nó bao nhiêu?',memory,request); self.assertIn('333',second['answer'])
     def test_cart_quantity_uses_validations(self):

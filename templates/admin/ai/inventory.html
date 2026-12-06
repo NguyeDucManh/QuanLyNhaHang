@@ -1,1 +1,68 @@
-{% extends 'index.html' %}{% load ui_vi %}{% block admin_content %}<h1>AI đề xuất nguyên liệu</h1>{% include 'admin/ai/nav.html' %}{% include 'admin/ai/provenance.html' %}<section class="panel"><form method="get"><label>Dự báo <select name="days"><option>7</option><option>14</option><option>30</option></select> ngày</label><label>Số ngày dự phòng mặc định <select name="safety"><option>3</option><option>5</option><option>7</option></select></label><label>Nhu cầu tăng <select name="increase"><option value="0">0%</option><option value="10">10%</option><option value="20">20%</option></select></label><button>Xem trước</button></form><p>{{ error }}</p><p>Mức rủi ro: {{ counts|ui_vi }}. Chỉ đề xuất; quản lý quyết định nhập hàng.</p><p>Tồn kho dự phòng = nhu cầu/ngày × số ngày dự phòng. Điểm đặt hàng lại = nhu cầu/ngày × thời gian giao hàng + max(tồn kho dự phòng, tồn tối thiểu). Thời gian giao hàng chưa cấu hình dùng giả định 2 ngày, chưa gán nhà cung cấp. Nhu cầu chỉ bao phủ các món có công thức trong tập dữ liệu.</p><div class="table-scroll"><table><thead><tr><th>Nguyên liệu / đơn vị</th><th>Tồn</th><th>Tối thiểu</th><th>Nhu cầu sử dụng</th><th>Dự phòng</th><th>Thời gian giao hàng</th><th>Điểm đặt hàng lại</th><th>Còn lại</th><th>Thiếu</th><th>Mức rủi ro</th><th>Đề xuất mua</th><th>Nhà cung cấp / chính sách</th></tr></thead><tbody>{% for r in rows %}<tr><td>{{ r.ingredient.name }} / {{ r.ingredient.unit }}{% if not r.covered %}<small> (chưa có nhu cầu trong dự báo)</small>{% endif %}</td><td>{{ r.current_stock|floatformat:3 }}</td><td>{{ r.minimum_stock|floatformat:3 }}</td><td>{{ r.predicted_usage|floatformat:3 }}</td><td>{{ r.safety_stock|floatformat:3 }}</td><td>{{ r.lead_time }}</td><td>{{ r.reorder_point|floatformat:3 }}</td><td>{{ r.expected_remaining|floatformat:3 }}</td><td>{{ r.shortage|floatformat:3 }}</td><td>{{ r.risk|ui_vi }}</td><td>{{ r.recommended_purchase|floatformat:3 }}</td><td><form method="post" action="{% url 'ai_supply_policy' %}">{% csrf_token %}<input type="hidden" name="ingredient" value="{{ r.ingredient.pk }}"><select name="supplier"><option value="">Chưa gán</option>{% for s in suppliers %}<option value="{{ s.pk }}" {% if r.supplier.pk == s.pk %}selected{% endif %}>{{ s.name }}</option>{% endfor %}</select><input type="number" name="lead" min="1" max="30" value="{{ r.lead_time }}" aria-label="Thời gian giao hàng"><select name="safety"><option>3</option><option>5</option><option>7</option></select><button>Lưu chính sách</button></form></td></tr>{% endfor %}</tbody></table></div></section>{% endblock %}
+{% extends 'index.html' %}
+{% load static %}
+{% block admin_title %}Dự báo nguyên liệu{% endblock %}
+{% block admin_content %}
+<link rel="stylesheet" href="{% static 'ui/operational-v5.css' %}">
+{% include 'admin/ai/nav.html' %}
+<section class="sr-v5">
+  <header><h1>Dự báo nguyên liệu</h1><p>Tồn khả dụng, nhu cầu đã xác nhận và dự báo dựa trên giao dịch vận hành trong PostgreSQL.</p></header>
+  {% if source_ignored %}<p class="v5-tag v5-pending">Dashboard kho dùng nguồn vận hành. Nguồn mô phỏng không được tính vào đề xuất nhập.</p>{% endif %}
+  <div class="v5-grid v5-three">
+    <div class="v5-tile"><span>Tổng nguyên liệu</span><strong>{{ summary.total }}</strong></div>
+    <div class="v5-tile"><span>Đã hết</span><strong>{{ summary.empty }}</strong></div>
+    <div class="v5-tile"><span>Sắp hết hoặc không đủ cho đơn</span><strong>{{ summary.soon }}</strong></div>
+    <div class="v5-tile"><span>Dưới tồn tối thiểu</span><strong>{{ summary.low }}</strong></div>
+    <div class="v5-tile"><span>Cần nhập thêm</span><strong>{{ summary.purchase }}</strong></div>
+    <div class="v5-tile"><span>Chưa đủ dữ liệu dự báo</span><strong>{{ summary.unknown }}</strong></div>
+  </div>
+  <form method="get" class="v5-card v5-stack">
+    <div class="v5-row"><label>Kỳ dự báo <select name="days"><option value="7"{% if selected_days == '7' %} selected{% endif %}>7 ngày</option><option value="14"{% if selected_days == '14' %} selected{% endif %}>14 ngày</option><option value="30"{% if selected_days == '30' %} selected{% endif %}>30 ngày</option></select></label><button class="view-button">Cập nhật kỳ dự báo</button></div>
+    <details{% if selected_increase != '0' or selected_safety != '3' %} open{% endif %}><summary>Tùy chọn nâng cao</summary>
+      <div class="v5-row">
+        <label>Giả định mức tăng nhu cầu <select name="increase"><option value="0">0%</option><option value="10"{% if selected_increase == '10' %} selected{% endif %}>10%</option><option value="20"{% if selected_increase == '20' %} selected{% endif %}>20%</option></select></label>
+        <label>Số ngày dự phòng mặc định <select name="safety"><option value="3">3</option><option value="5"{% if selected_safety == '5' %} selected{% endif %}>5</option><option value="7"{% if selected_safety == '7' %} selected{% endif %}>7</option></select></label>
+      </div>
+    </details>
+    <p>{{ forecast.orders }} đơn hoàn thành có hóa đơn đã thanh toán trước hôm nay · {{ forecast.observed_days }} ngày ghi nhận bán. Hôm nay có {{ forecast.paid_today }} đơn đã thanh toán, xem riêng vì ngày chưa kết thúc.</p>
+    {% if missing_recipes %}<p role="status">Có món chưa có công thức trong đơn đã xác nhận: {{ missing_recipes|join:", " }}.</p>{% endif %}
+  </form>
+  {% if selected %}
+  <section class="v5-card v5-stack" id="ingredient-detail">
+    <h2>{{ selected.ingredient.name }} · {{ selected.ingredient.get_unit_display }}</h2>
+    <p>{{ selected.method }}. Thời gian nhập {{ selected.lead_time }} ngày · dự phòng {{ selected.safety_days }} ngày.</p>
+    <p>Tồn khả dụng {{ selected.available|floatformat:3 }} · Đơn chưa xuất {{ selected.committed|floatformat:3 }} · Tồn an toàn {{ selected.safety_stock|floatformat:3 }}</p>
+    {% if selected.history_usage != None %}<p>Đã xuất cho món {{ selected.history_usage|floatformat:3 }} trong cửa sổ {{ selected.observation_days }} ngày đã kết thúc.</p>{% endif %}
+    {% if selected.manual_export != None %}<p>Xuất kho thủ công trong 56 ngày · {{ selected.manual_export|floatformat:3 }}. Khoản này được theo dõi riêng khỏi tiêu thụ món.</p>{% endif %}
+    <h3>{% if selected.covered %}Tồn kho dự kiến{% else %}Tồn sau khi đáp ứng đơn đã xác nhận{% endif %}</h3>
+    {{ chart|json_script:"v5-stock-points" }}
+    <canvas class="v5-stock-line" data-v5-stock-line role="img" aria-label="Tồn kho theo ngày, ngày 0 là tồn hiện tại"></canvas>
+    <details><summary>Số liệu đồ thị</summary><ul>{% for point in chart %}<li>Ngày {{ point.day }} · {{ point.stock|floatformat:3 }}</li>{% endfor %}</ul></details>
+    <h3>Công thức đang lưu</h3>
+    <ul>{% for line in selected.recipes %}<li>{{ line.menu_item.name }} · {{ line.quantity_required|floatformat:3 }} {{ selected.ingredient.get_unit_display }}/phần</li>{% empty %}<li>Chưa liên kết công thức món.</li>{% endfor %}</ul>
+    <details><summary>Cách tính và chính sách nhập</summary>
+      <p>Tồn khả dụng bằng tồn hiện tại trừ nhu cầu từ đơn chưa xuất. Ngày đầu dùng mức lớn hơn giữa nhu cầu dự báo và đơn đang chờ xuất. Lượng nhập bằng nhu cầu kỳ cộng tồn an toàn trừ tồn hiện tại, tối thiểu bằng 0. Tồn an toàn lấy mức lớn hơn giữa tồn tối thiểu và tiêu thụ/ngày nhân với số ngày dự phòng.</p>
+      <form method="post" action="{% url 'ai_supply_policy' %}" class="v5-row">{% csrf_token %}<input type="hidden" name="ingredient" value="{{ selected.ingredient.pk }}">
+        <label>Nhà cung cấp <select name="supplier"><option value="">Chưa gán</option>{% for supplier in suppliers %}<option value="{{ supplier.pk }}"{% if selected.supplier.pk == supplier.pk %} selected{% endif %}>{{ supplier.name }}</option>{% endfor %}</select></label>
+        <label>Ngày giao hàng <input name="lead" type="number" min="1" max="30" value="{{ selected.lead_time }}" required></label>
+        <label>Ngày dự phòng <select name="safety"><option value="3"{% if selected.safety_days == 3 %} selected{% endif %}>3</option><option value="5"{% if selected.safety_days == 5 %} selected{% endif %}>5</option><option value="7"{% if selected.safety_days == 7 %} selected{% endif %}>7</option></select></label><button class="view-button">Lưu chính sách</button>
+      </form>
+    </details>
+  </section>
+  {% endif %}
+  <section class="v5-card v5-stack">
+    <h2>Toàn bộ kho</h2>
+    <div class="table-scroll" tabindex="0" aria-label="Bảng dự báo nguyên liệu"><table>
+      <thead><tr><th>Nguyên liệu</th><th>Tồn hiện tại / khả dụng</th><th>Tiêu thụ/ngày</th><th>Số ngày đủ dùng</th><th>Dự kiến hết</th><th>Cần nhập</th><th>Trạng thái</th></tr></thead>
+      <tbody>{% for row in rows %}<tr>
+        <th scope="row"><a href="?{% if query %}{{ query }}&amp;{% endif %}ingredient={{ row.ingredient.pk }}#ingredient-detail">{{ row.ingredient.name }}</a><br><small>{{ row.ingredient.get_unit_display }}{% if not row.ingredient.is_active %} · Ngừng sử dụng{% endif %}</small></th>
+        <td>{{ row.current_stock|floatformat:3 }} / {{ row.available|floatformat:3 }}</td>
+        <td>{% if row.covered %}{{ row.average_daily|floatformat:3 }}{% else %}—{% endif %}</td>
+        <td>{% if row.days_left != None %}{{ row.days_left|floatformat:1 }}{% else %}—{% endif %}</td>
+        <td>{{ row.stockout_date|date:"d/m/Y"|default:"—" }}</td>
+        <td>{% if row.recommended_purchase %}{{ row.recommended_purchase|floatformat:3 }}{% elif row.covered %}0{% else %}—{% endif %}</td>
+        <td><span class="v5-tag{% if row.risk != 'NORMAL' %} v5-pending{% endif %}">{% if row.risk == 'EMPTY' %}Đã hết{% elif row.risk == 'CRITICAL' %}Tồn sát hoặc thiếu cho đơn{% elif row.risk == 'SOON' %}Sắp hết{% elif row.risk == 'LOW' %}Dưới mức tối thiểu{% elif row.risk == 'UNKNOWN' %}Chưa đủ dữ liệu{% else %}Trong mức dự phòng{% endif %}</span></td>
+      </tr>{% empty %}<tr><td colspan="7">Kho chưa có nguyên liệu.</td></tr>{% endfor %}</tbody>
+    </table></div>
+  </section>
+</section>
+{% endblock %}

@@ -76,10 +76,10 @@ def punch(schedule_id, action, *, actor):
     obj=Attendance.objects.select_for_update().filter(work_schedule=schedule).first()
     if obj and obj.confirmed_at: raise ValidationError('Chấm công đã xác nhận.')
     if action=='in':
-        if obj: raise ValidationError('Đã check-in cho ca này.')
+        if obj: raise ValidationError('Bạn đã chấm công vào ca này, không thể vào ca lần hai.')
         obj=Attendance(employee=employee,work_schedule=schedule,work_date=schedule.work_date,check_in_time=now,status='LATE' if now>schedule.start_at else 'PRESENT')
     elif action=='out':
-        if not obj or not obj.check_in_time or obj.check_out_time or now<=obj.check_in_time: raise ValidationError('Chưa check-in hoặc đã check-out.')
+        if not obj or not obj.check_in_time or obj.check_out_time or now<=obj.check_in_time: raise ValidationError('Bạn chưa chấm công vào ca hoặc đã chấm công ra ca này.')
         obj.check_out_time=now
         if now<schedule.end_at: obj.status='EARLY_LEAVE'
     else: raise ValidationError('Thao tác không hợp lệ.')
@@ -121,6 +121,11 @@ def confirm_attendance(pk, *, actor):
 
 def money(n): return n.quantize(Decimal('.01'),rounding=ROUND_HALF_UP)
 
+
+def exact_hours(delta):
+    microseconds = (delta.days * 86400 + delta.seconds) * 1000000 + delta.microseconds
+    return Decimal(max(0, microseconds)) / Decimal(3600000000)
+
 @with_actor
 @transaction.atomic
 def calculate_payroll(employee_id, period_id, *, actor, allowance=0, bonus=0, deduction=0):
@@ -135,31 +140,45 @@ def calculate_payroll(employee_id, period_id, *, actor, allowance=0, bonus=0, de
     hours=Decimal(0); overtime=Decimal(0)
     for row in rows:
         if not row.check_in_time or not row.check_out_time or row.status in ('ABSENT','LEAVE'): continue
-        seconds=max(0,(min(row.check_out_time,row.work_schedule.end_at)-max(row.check_in_time,row.work_schedule.start_at)).total_seconds())
-        regular=Decimal(str(seconds))/Decimal(3600)
-        hours+=regular; overtime+=max(Decimal(0),row.working_hours-regular)
-    rate=employee.base_salary/period.standard_hours
-    earned=money(rate*min(hours,period.standard_hours)); overtime_pay=money(rate*overtime*period.overtime_multiplier)
+        regular=exact_hours(min(row.check_out_time,row.work_schedule.end_at)-max(row.check_in_time,row.work_schedule.start_at))
+        hours+=regular; overtime+=max(Decimal(0),exact_hours(row.check_out_time-row.check_in_time)-regular)
+    # The existing draft records the rate used for that historical period.
+    # Recalculating attendance must not apply today's salary retroactively.
+    base_salary = payroll.base_salary if payroll else employee.base_salary
+    snapshot = payroll.calculation_snapshot if payroll else {}
+    standard_hours = Decimal(snapshot.get('standard_hours', period.standard_hours))
+    overtime_multiplier = Decimal(snapshot.get('overtime_multiplier', period.overtime_multiplier))
+    rate=base_salary/standard_hours
+    earned=money(rate*min(hours,standard_hours)); overtime_pay=money(rate*overtime*overtime_multiplier)
     allowance=decimal_value(allowance,2); bonus=decimal_value(bonus,2); deduction=decimal_value(deduction,2)
     gross=earned+overtime_pay+allowance+bonus
     if deduction>gross: raise ValidationError('Khấu trừ vượt lương tổng.')
     obj=payroll or Payroll(employee=employee,period=period)
-    obj.base_salary=employee.base_salary; obj.working_hours=money(hours); obj.overtime_hours=money(overtime)
+    obj.base_salary=base_salary; obj.working_hours=money(hours); obj.overtime_hours=money(overtime)
     obj.earned_base=earned; obj.overtime_pay=overtime_pay; obj.allowance=allowance; obj.bonus=bonus; obj.deduction=deduction
     obj.gross_salary=gross; obj.net_salary=gross-deduction
-    obj.calculation_snapshot={'standard_hours':str(period.standard_hours),'overtime_multiplier':str(period.overtime_multiplier),'attendance':attendance_snapshot(rows)}
+    obj.calculation_snapshot={'base_salary':str(base_salary),'standard_hours':str(standard_hours),'overtime_multiplier':str(overtime_multiplier),
+                              'exact_regular_hours':str(hours),'exact_overtime_hours':str(overtime),'attendance':attendance_snapshot(rows)}
     return save_validated(obj)
 
 @with_actor
 @transaction.atomic
-def payroll_state(pk,state,*,actor):
+def payroll_state(pk,state,*,actor,salary_evidence=''):
     require(actor,'change_payroll')
     snap=Payroll.objects.get(pk=pk); employee=employee_lock(snap.employee_id)
     obj=Payroll.objects.select_for_update().get(pk=pk)
     if state=='APPROVED' and obj.status=='DRAFT':
         rows=list(Attendance.objects.filter(employee=employee,work_date__range=(obj.period.start_date,obj.period.end_date),confirmed_at__isnull=False).order_by('pk'))
-        if obj.base_salary!=employee.base_salary or obj.calculation_snapshot['attendance']!=attendance_snapshot(rows):
-            raise ValidationError('Lương cơ sở/giờ công đã đổi; tính lại trước khi duyệt.')
+        if obj.calculation_snapshot.get('attendance')!=attendance_snapshot(rows):
+            raise ValidationError('Giờ công đã đổi; tính lại phiếu trước khi duyệt.')
+        if obj.base_salary != employee.base_salary:
+            salary_evidence = salary_evidence.strip()
+            if not salary_evidence or len(salary_evidence) > 500:
+                raise ValidationError('Nhập căn cứ xác nhận mức lương cơ sở của kỳ trên trang chi tiết (tối đa 500 ký tự).')
+            from .audit_service import record
+            record(action='PAYROLL_RATE_CONFIRMED', entity=obj, actor=actor,
+                   after={'period_base_salary': str(obj.base_salary),
+                          'current_base_salary': str(employee.base_salary), 'evidence': salary_evidence})
         obj.approved_by=actor; obj.approved_at=timezone.now()
     elif state=='PAID' and obj.status=='APPROVED': obj.paid_at=timezone.now()
     else: raise ValidationError('Bảng lương không cho phép chuyển trạng thái này.')

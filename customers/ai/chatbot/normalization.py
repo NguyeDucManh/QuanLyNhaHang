@@ -18,7 +18,8 @@ def amount(raw,unit=None):
     suffix=match[2] or unit; scale=1000000 if suffix in ['tr','trieu'] else 1000 if suffix in ['k','nghin','ngan'] else 1
     return int(Decimal(match[1])*scale)
 def price_entities(text):
-    value=normalize(text); money=r'\d+(?:[.,]\d+)?\s*(?:tr\d{1,3}|trieu|tr|k|nghin|ngan|dong|d)?'; result={}
+    value = re.sub(r'\b\d{1,3}(?:[.,]\d{3})+\b', lambda match: re.sub(r'[.,]', '', match[0]), normalize(text))
+    money=r'\d+(?:[.,]\d+)?\s*(?:tr\d{1,3}|trieu|tr|k|nghin|ngan|dong|d)?'; result={}
     interval=re.search(r'(?:tu|khoang)\s*('+money+r')\s*(?:den|toi|[-–])\s*('+money+r')',value)
     if interval:
         suffix=re.search(r'(trieu|tr|k|nghin|ngan)\s*$',interval[2]); result={'min_price':amount(interval[1],suffix[1] if suffix else None),'max_price':amount(interval[2])}

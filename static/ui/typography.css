@@ -1,0 +1,24 @@
+@font-face { font-family:'Be Vietnam Pro'; src:url('../fonts/be-vietnam-pro/BeVietnamPro-Regular.ttf') format('truetype'); font-style:normal; font-weight:400; font-display:swap; }
+@font-face { font-family:'Be Vietnam Pro'; src:url('../fonts/be-vietnam-pro/BeVietnamPro-Medium.ttf') format('truetype'); font-style:normal; font-weight:500; font-display:swap; }
+@font-face { font-family:'Be Vietnam Pro'; src:url('../fonts/be-vietnam-pro/BeVietnamPro-SemiBold.ttf') format('truetype'); font-style:normal; font-weight:600; font-display:swap; }
+@font-face { font-family:'Be Vietnam Pro'; src:url('../fonts/be-vietnam-pro/BeVietnamPro-Bold.ttf') format('truetype'); font-style:normal; font-weight:700; font-display:swap; }
+@font-face { font-family:'Be Vietnam Pro'; src:url('../fonts/be-vietnam-pro/BeVietnamPro-ExtraBold.ttf') format('truetype'); font-style:normal; font-weight:800; font-display:swap; }
+
+:root {
+  --font-body: 'Be Vietnam Pro', system-ui, sans-serif;
+  --font-heading: var(--font-body);
+  --font-size-body: 15px;
+  --font-size-caption: 13px;
+  --font-size-heading: clamp(26px, 3vw, 36px);
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+}
+html body { font-family:var(--font-body); }
+body :is(button,input,select,textarea,table,dialog,.toast,.help-panel,.assistant-shell) { font-family:var(--font-body); }
+body :is(h1,h2,h3,h4,h5,h6) { font-family:var(--font-heading); letter-spacing:normal; }
+.customer-shell :is(.dining-hero,.about-v3-hero,.premium-review-hero) h1 { font-family:var(--font-heading); font-style:normal; line-height:1.18; letter-spacing:normal; }
+.customer-shell :is(.premium-dining,.premium-about,.premium-reviews) h2 { font-family:var(--font-heading);line-height:1.25;letter-spacing:normal; }
+.customer-shell .main-nav a { font-family:var(--font-body);font-size:14px; }
+.customer-shell :is(.premium-reviews,.dining-footer) p { font-size:var(--font-size-body); }
+body.staff-portal.staff-pos-page { font-family:var(--font-body); }

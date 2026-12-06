@@ -45,9 +45,8 @@ class OperationalSeedTests(BusinessData,TestCase):
         profile=RestaurantInfo.objects.create(name='Existing',address='Keep',opening_time='09:00',closing_time='21:00')
         self.seed();combo=Combo.objects.first();combo.price=123;combo.is_active=False;combo.save()
         top=Topping.objects.first();top.price=234;top.is_available=False;top.save();top.menu_items.clear()
-        promotion=Promotion.objects.first();promotion.is_active=False;promotion.save()
-        self.seed();combo.refresh_from_db();top.refresh_from_db();promotion.refresh_from_db();profile.refresh_from_db()
-        self.assertEqual(combo.price,123);self.assertFalse(combo.is_active);self.assertEqual(top.price,234);self.assertFalse(top.is_available);self.assertEqual(top.menu_items.count(),0);self.assertFalse(promotion.is_active)
+        self.seed();combo.refresh_from_db();top.refresh_from_db();profile.refresh_from_db()
+        self.assertEqual(combo.price,123);self.assertFalse(combo.is_active);self.assertEqual(top.price,234);self.assertFalse(top.is_available);self.assertEqual(top.menu_items.count(),0)
         self.assertEqual(profile.address,'Keep');self.assertEqual(RestaurantInfo.objects.count(),1)
         self.assertEqual(RecipeIngredient.objects.get(menu_item_id=3).quantity_required,Decimal('.777'))
     def test_atomic_rollback_for_bad_unit_after_partial_work(self):
@@ -67,20 +66,26 @@ class OperationalSeedTests(BusinessData,TestCase):
             self.assertGreater(payroll.working_hours,0)
         self.assertEqual(Message.objects.count(),0)
     def test_toppings_combo_prices_vouchers_reports_and_no_unpurchased_reviews(self):
-        self.seed();self.assertEqual(Topping.objects.count(),5);self.assertEqual(Combo.objects.count(),4);self.assertEqual(Promotion.objects.count(),4);self.assertEqual(Review.objects.count(),0)
+        self.seed();self.assertEqual(Topping.objects.count(),5);self.assertEqual(Combo.objects.count(),4);self.assertEqual(Promotion.objects.count(),0);self.assertEqual(Review.objects.count(),0)
         for combo in Combo.objects.all():
             full=sum(part.menu_item.price*part.quantity for part in combo.items.select_related('menu_item'))
             self.assertGreater(combo.price,0);self.assertLess(combo.price,full);self.assertGreater(combo.price,full*Decimal('.80'))
         sections=dict(report_data(self.manager));self.assertEqual(dict(sections['Công thức'])['Món có recipe'],35)
         self.assertEqual(dict(sections['Doanh thu Payment SUCCEEDED'])['Thực thu'],0)
-        for title in ('Topping','Combo','Promotion / Voucher','Nhân sự','Chức vụ','Ca làm việc','Lịch làm việc','Chấm công','Payroll'):self.assertIn(title,sections)
+        for title in ('Topping','Combo','Nhân sự','Chức vụ','Ca làm việc','Lịch làm việc','Chấm công','Payroll'):self.assertIn(title,sections)
     def test_review_only_existing_completed_customer_purchase_once(self):
+        import uuid
+        from .payment_service import confirm_payment, create_payment, issue_invoice
         order=self.order(customer=self.customer);self.prepare(order)
         from .order_service import transition_order
         transition_order(order.pk,'COMPLETED',actor=self.admin)
+        self.seed();self.assertEqual(Review.objects.count(),0)
+        invoice=issue_invoice(order.pk,actor=self.admin)
+        payment=create_payment(invoice_id=invoice.pk,actor=self.admin,payment_method='CASH',request_key=uuid.uuid4())
+        confirm_payment(payment.pk,actor=self.admin)
         self.seed();self.assertEqual(Review.objects.count(),1)
         review=Review.objects.get();self.assertEqual((review.customer_id,review.order_id,review.menu_item_id),(self.customer.pk,order.pk,self.menu.pk))
-        self.seed();self.assertEqual(Review.objects.count(),1);self.assertEqual(Order.objects.count(),1);self.assertEqual(Payment.objects.count(),0)
+        self.seed();self.assertEqual(Review.objects.count(),1);self.assertEqual(Order.objects.count(),1);self.assertEqual(Payment.objects.count(),1)
     def test_existing_staff_cover_all_positions_no_new_accounts(self):
         for name in ('kitchen-existing','cashier-existing'):
             user=User.objects.create_user(name);assign_role(user,'STAFF')

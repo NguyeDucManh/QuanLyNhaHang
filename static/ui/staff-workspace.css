@@ -1,0 +1,62 @@
+.staff-portal {
+  --staff-primary: #124d3d;
+  --staff-dark: #103c32;
+  --staff-background: #f4f6f5;
+  --staff-surface: #fff;
+  --staff-gold: #c5a46d;
+  --staff-ink: #18382f;
+  --staff-muted: #6b7c74;
+  --staff-border: #e1e7e3;
+}
+
+.staff-workspace-v2,
+.staff-portal.staff-pos-page {
+  background: var(--staff-background);
+  color: var(--staff-ink);
+}
+
+.staff-workspace-v2 .staff-nav-caption {
+  margin: 24px 12px 8px;
+  letter-spacing: .08em;
+}
+
+.staff-workspace-v2 .staff-sidebar a,
+.staff-workspace-v2 .work-actions a { min-height: 44px; }
+.staff-workspace-v2 :focus-visible,
+.staff-pos-page :focus-visible { outline: 2px solid var(--staff-gold); outline-offset: 3px; }
+.staff-pos-bookmark { display: none; }
+.staff-pos-bookmark:target { display: inline-block; }
+
+.staff-workspace-v2 .staff-welcome {
+  background: var(--staff-dark);
+  border-radius: 16px;
+  padding: clamp(16px, 3vw, 32px);
+}
+
+.staff-workspace-v2 .work-group,
+.staff-workspace-v2 .staff-card,
+.staff-pos-page .pos-app-frame {
+  background: var(--staff-surface);
+  border: 1px solid var(--staff-border);
+  border-radius: 16px;
+}
+
+.staff-pos-page .pos-floor { background: var(--staff-surface); }
+.staff-pos-page .pos-topnav { background: var(--staff-dark); }
+.staff-pos-page .pos-table { min-height: 96px; overflow-wrap: anywhere; }
+.staff-pos-page .pos-table.AVAILABLE { background: #eaf5ed; }
+.staff-pos-page .pos-table.OCCUPIED { background: #fff3d9; }
+.staff-pos-page .pos-table.UPCOMING,
+.staff-pos-page .pos-table.RESERVED { background: #eaf1fb; }
+.staff-pos-page .pos-table.MAINTENANCE { background: #edf0ee; }
+.staff-pos-page .pos-table.INACTIVE { background: #dce2df; }
+
+.staff-workspace-v2 .staff-sidebar { overflow-y: auto; }
+.staff-tabs { flex-wrap: wrap; }
+.staff-tabs a[aria-current="page"] { background: var(--staff-primary); color: #fff; }
+.staff-week-heading { flex-wrap: wrap; }
+.staff-month-grid .staff-day { min-height: 96px; }
+@media (max-width: 760px) {
+  .staff-month-spacer { display: none; }
+  .staff-month-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr)); }
+}

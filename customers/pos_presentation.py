@@ -1,8 +1,7 @@
 """Read-only table workspace. No table, booking or order state is changed here."""
 from django.utils import timezone
-from .models import RestaurantTable, Booking, Order
-from .rbac import has_capability
-from .service_scope import orders as scoped_orders
+from .models import RestaurantTable, Booking, Order, Message
+from .rbac import has_capability, scope_service_orders
 
 
 def workspace(request):
@@ -27,17 +26,28 @@ def workspace(request):
                 kitchen_orders.append({'order': order, 'items': lines, 'states': ' '.join(sorted({item.kitchen_status for item in lines}))})
     kitchen_orders = kitchen_orders[:8]
     kitchen_counts = {state: sum(state in group['states'].split() for group in kitchen_orders) for state in ('QUEUED', 'PREPARING', 'READY')}
-    from .membership_service import discount_context
-    member_discount=discount_context(selected.live_order) if selected and selected.live_order else None
-    return {'membership_discount':member_discount,**{k:v for k,v in state.items() if k.startswith('pos_')}, 'pos_enabled': can_tables, 'pos_tables': tables, 'pos_counts': counts, 'pos_selected': selected,
+    from .service_dispatch import enabled, live_assignments, roster
+    my_service = []
+    if enabled() and can_orders:
+        checked_in = [row.pk for row in roster(timezone.now(), checked_in=True) if row.employee.user_id == request.user.pk]
+        my_service = list(live_assignments().filter(work_schedule_id__in=checked_in).select_related(
+            'table', 'order').prefetch_related('order__items'))
+        for assignment in my_service:
+            suffix = f' · Bàn {assignment.table.code} · Đơn {assignment.order.order_number}'
+            assignment.support_messages = Message.objects.filter(
+                conversation__participants=request.user, sender_id=assignment.order.customer_id,
+                content__in=['Gọi nhân viên hỗ trợ' + suffix, 'Yêu cầu thanh toán' + suffix],
+            ).order_by('-created_at')[:5]
+    return {**{k:v for k,v in state.items() if k.startswith('pos_')}, 'pos_enabled': can_tables, 'pos_tables': tables, 'pos_counts': counts, 'pos_selected': selected,
             'pos_kitchen_orders': kitchen_orders, 'pos_kitchen_counts': kitchen_counts,
             'pos_dishes': catalog, 'pos_categories': categories, 'pos_kitchen': kitchen[:8],
-            'pos_recent': list(scoped_orders(request.user).filter(**({} if state['global_tables'] else {'table_id__in':[t.pk for t in tables]})).select_related('table').prefetch_related('items').order_by('-created_at')[:4]) if can_orders else [],
+            'pos_recent': list(scope_service_orders(Order.objects.filter(**({} if state['global_tables'] else {'table_id__in':[t.pk for t in tables]})), request.user).select_related('table').prefetch_related('items').order_by('-created_at')[:4]) if can_orders else [],
             'pos_areas': list({t.area_id: t.area for t in tables}.values()),
             'pos_orders': orders[:6], 'pos_can_orders': can_orders,
             'pos_can_items': has_capability(request.user, 'customers.view_orderitem'),
             'pos_can_transfer': has_capability(request.user, 'customers.transfer_table'),
             'pos_can_waitlist': has_capability(request.user, 'customers.view_bookingwaitlist'),
             'pos_can_add_item': has_capability(request.user, 'customers.add_orderitem') and has_capability(request.user, 'customers.change_order'),
-            'pos_can_checkout': has_capability(request.user, 'customers.add_invoice') or has_capability(request.user, 'customers.view_invoice'),
-            'pos_can_add': has_capability(request.user, 'customers.add_order')}
+            'pos_can_checkout': has_capability(request.user, 'customers.change_payment'),
+            'pos_can_add': has_capability(request.user, 'customers.add_order'),
+            'pos_service_dispatch': enabled(), 'pos_my_service': my_service}

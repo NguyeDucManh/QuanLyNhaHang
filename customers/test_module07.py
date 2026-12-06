@@ -18,8 +18,8 @@ from django.urls import reverse
 from django.utils import timezone
 from .test_business import BusinessData
 from .models import *
-from .module07_forms import ScheduleForm,AttendanceForm,ShiftForm,EmployeeForm,PromotionForm
-from .commerce_service import apply_voucher,write_review,add_toppings_to_line,add_combo_to_order
+from .module07_forms import ScheduleForm,AttendanceForm,ShiftForm,EmployeeForm
+from .commerce_service import write_review,add_toppings_to_line,add_combo_to_order
 from .booking_service import create_booking
 from .order_service import open_order_from_booking,transition_order,update_order_item,add_order_item
 from .kitchen_service import transition_kitchen_item
@@ -114,35 +114,77 @@ class Module07CommerceTests(Module07Fixtures,TestCase):
         top=Topping.objects.create(name='New extra',price=10);top.menu_items.add(self.menu)
         order=self.order(items=[{'menu_item':self.menu,'quantity':2,'toppings':[top.pk],'unit_price':1}]);self.assertEqual(order.total_amount,220)
         add_order_item(order.pk,actor=self.staff,menu_item_id=self.menu.pk,quantity=1,toppings=[top.pk]);order.refresh_from_db();self.assertEqual(order.total_amount,330)
-    def test_voucher_percent_fixed_cap_and_snapshot(self):
-        promo=self.promotion(max_discount_amount=15); order=self.order(customer=self.customer)
-        apply_voucher(order.pk,' save ',actor=self.customer); order.refresh_from_db(); self.assertEqual(order.discount_amount,15)
-        apply_voucher(order.pk,'SAVE',actor=self.customer); promo.refresh_from_db(); self.assertEqual(promo.used_count,1)
-        promo.discount_value=90; promo.save(); add_order_item(order.pk,actor=self.staff,menu_item_id=self.second.pk,quantity=1)
-        order.refresh_from_db(); self.assertEqual(order.discount_amount,15)
-        self.promotion(code='FIX',discount_type='FIXED',discount_value=1000)
-        another=self.order(customer=self.customer); apply_voucher(another.pk,'FIX',actor=self.customer); another.refresh_from_db(); self.assertEqual(another.total_amount,0)
-    def test_voucher_invalid_expired_inactive_min_limit_owner(self):
-        order=self.order(customer=self.customer)
-        for values in ({'is_active':False},{'end_at':timezone.now()-timedelta(hours=1),'start_at':timezone.now()-timedelta(days=3)},{'min_order_amount':999},{'usage_limit':1,'used_count':1}):
-            promo=self.promotion(code='BAD'+str(Promotion.objects.count()),**values)
-            with self.assertRaises(ValidationError): apply_voucher(order.pk,promo.code,actor=self.customer)
-        with self.assertRaises(PermissionDenied): apply_voucher(order.pk,'SAVE',actor=User.objects.create_user('other'))
-        order.refresh_from_db(); self.assertEqual(order.discount_amount,0)
+    def test_retired_voucher_keeps_legacy_discount_and_rejects_old_routes(self):
+        promo=self.promotion()
+        order=self.order(customer=self.customer,discount_amount=15)
+        Order.objects.filter(pk=order.pk).update(promotion=promo,promotion_snapshot={'code':promo.code})
+        client=Client()
+        client.force_login(self.customer)
+        self.assertEqual(client.post(f'/purchases/{order.pk}/voucher/',{'code':promo.code}).status_code,404)
+        client.force_login(self.manager)
+        self.assertEqual(client.get(reverse('module07_list',args=['promotion'])).status_code,403)
+        add_order_item(order.pk,actor=self.manager,menu_item_id=self.second.pk,quantity=1)
+        order.refresh_from_db()
+        self.assertEqual(order.discount_amount,15)
+        self.assertEqual(order.promotion_id,promo.pk)
+
     def test_review_requires_completed_owned_purchased_rating_unique(self):
         order=self.order(customer=self.customer)
         with self.assertRaises(ValidationError): write_review(actor=self.customer,order_id=order.pk,menu_item_id=self.menu.pk,rating=5)
         self.prepare(order); transition_order(order.pk,'COMPLETED',actor=self.staff)
+        with self.assertRaises(ValidationError): write_review(actor=self.customer,order_id=order.pk,menu_item_id=self.menu.pk,rating=5)
+        invoice=issue_invoice(order.pk,actor=self.manager)
+        payment=create_payment(invoice_id=invoice.pk,actor=self.manager,payment_method='CASH',request_key=uuid.uuid4())
+        confirm_payment(payment.pk,actor=self.manager)
         for menu,rating in ((self.second,5),(self.menu,0),(self.menu,6)):
             with self.assertRaises(ValidationError): write_review(actor=self.customer,order_id=order.pk,menu_item_id=menu.pk,rating=rating)
-        review=write_review(actor=self.customer,order_id=order.pk,menu_item_id=self.menu.pk,rating=5,comment='<script>x</script>')
+        client = Client()
+        client.force_login(self.customer)
+        url = reverse('review_create', args=[order.pk])
+        self.assertContains(client.get(reverse('reviews') + '?kind=dish'), url)
+        response = client.post(url, {'menu_item': self.menu.pk, 'rating': 5, 'comment': '<script>x</script>', 'return_to': 'reviews'})
+        self.assertRedirects(response, reverse('reviews') + '?kind=dish')
         with self.assertRaises(ValidationError): write_review(actor=self.customer,order_id=order.pk,menu_item_id=self.menu.pk,rating=4)
-        c=Client(); c.force_login(self.customer); self.assertContains(c.get(reverse('reviews')),'&lt;script&gt;')
+        page = client.get(reverse('reviews') + '?kind=dish')
+        self.assertContains(page, '&lt;script&gt;')
+        self.assertNotContains(page, url)
     def test_history_ownership_real_invoice_and_payment(self):
         order=self.order(customer=self.customer); other=self.order(customer=self.manager)
         c=Client(); c.force_login(self.customer); self.assertContains(c.get(reverse('purchase_history')),order.order_number)
         self.assertNotContains(c.get(reverse('purchase_history')),other.order_number)
         self.assertEqual(c.get(reverse('purchase_detail',args=[other.pk])).status_code,404)
+
+    def test_restaurant_review_rating_only_then_edit_paid_experience(self):
+        from .models import RestaurantReview
+
+        order = self.order(customer=self.customer)
+        client = Client()
+        url = reverse('reviews')
+        self.assertEqual(client.post(url, {'order': order.pk, 'rating': 4}).status_code, 302)
+        client.force_login(self.customer)
+        self.assertEqual(client.post(url, {'order': order.pk, 'rating': 4}).status_code, 404)
+        self.prepare(order)
+        transition_order(order.pk, 'COMPLETED', actor=self.staff)
+        invoice = issue_invoice(order.pk, actor=self.manager)
+        payment = create_payment(invoice_id=invoice.pk, actor=self.manager, payment_method='CASH', request_key=uuid.uuid4())
+        confirm_payment(payment.pk, actor=self.manager)
+        self.assertRedirects(client.post(url, {'order': order.pk, 'rating': 4}), url)
+        self.assertEqual(RestaurantReview.objects.get(order=order).comment, '')
+        self.assertRedirects(client.post(url, {'order': order.pk, 'rating': 5, 'comment': '<script>test</script>'}), url)
+        self.assertEqual(RestaurantReview.objects.filter(order=order).count(), 1)
+        self.assertContains(client.get(url), '&lt;script&gt;test&lt;/script&gt;')
+        self.assertEqual(client.get(url).context['summary']['average'], 5)
+
+        review = RestaurantReview.objects.get(order=order)
+        moderation = reverse('restaurant_review_visibility', args=[review.pk])
+        self.assertEqual(client.post(moderation).status_code, 403)
+        admin = Client()
+        admin.force_login(self.admin)
+        self.assertEqual(admin.get(moderation).status_code, 405)
+        self.assertRedirects(admin.post(moderation), url + '?kind=restaurant')
+        self.assertEqual(client.get(url).context['summary']['total'], 0)
+        self.assertRedirects(admin.post(moderation), url + '?kind=restaurant')
+        self.assertEqual(client.get(url).context['summary']['total'], 1)
     def test_restaurant_info_single_active_and_customer_read(self):
         info=RestaurantInfo.objects.create(name='Real Restaurant',address='Real Address',opening_time=time(8),closing_time=time(22))
         with self.assertRaises(IntegrityError),transaction.atomic(): RestaurantInfo.objects.create(name='Another',opening_time=time(8),closing_time=time(22))
@@ -150,7 +192,7 @@ class Module07CommerceTests(Module07Fixtures,TestCase):
     def test_rbac_new_pages_no_staff_crud_and_csrf(self):
         for actor,status in ((self.admin,200),(self.manager,200),(self.staff,403),(self.customer,403)):
             c=Client(); c.force_login(actor)
-            for resource in ('topping','combo','promotion','employee','position','shift','workschedule','attendance','payrollperiod','restaurantinfo'):
+            for resource in ('topping','combo','employee','position','shift','workschedule','attendance','payrollperiod','restaurantinfo'):
                 self.assertEqual(c.get(reverse('module07_list',args=[resource])).status_code,status)
         c=Client(enforce_csrf_checks=True);c.force_login(self.manager)
         self.assertEqual(c.post(reverse('module07_add',args=['position']),{'name':'Test'}).status_code,403)
@@ -214,6 +256,26 @@ class Module07PersonnelTests(Module07Fixtures,TestCase):
         self.assertEqual((payroll.working_hours,payroll.overtime_hours),(8,2)); self.assertEqual(payroll.earned_base,800000); self.assertEqual(payroll.overtime_pay,300000)
         self.assertEqual((payroll.gross_salary,payroll.net_salary),(1250000,1225000)); self.assertEqual(payroll.calculation_snapshot['attendance'][0]['id'],attendance.pk)
         self.assertEqual(hr.calculate_payroll(self.employee.pk,self.period.pk,actor=self.manager).pk,payroll.pk)
+    def test_batch_payroll_preserves_adjustments_and_approved_records(self):
+        self.manual_attendance(self.approved_schedule(), extra=2)
+        payroll = hr.calculate_payroll(self.employee.pk, self.period.pk, actor=self.manager, bonus=50000)
+        Employee.objects.filter(pk=self.employee.pk).update(base_salary=9000000)
+        PayrollPeriod.objects.filter(pk=self.period.pk).update(standard_hours=200)
+        client = Client()
+        client.force_login(self.customer)
+        url = reverse('payroll_calculate_batch')
+        self.assertEqual(client.post(url, {'period': self.period.pk}).status_code, 403)
+        client.force_login(self.manager)
+        self.assertEqual(client.post(url, {'period': self.period.pk}).status_code, 302)
+        payroll.refresh_from_db()
+        self.assertEqual((payroll.status, payroll.bonus, payroll.net_salary), ('DRAFT', 50000, 1150000))
+        with self.assertRaises(ValidationError):
+            hr.payroll_state(payroll.pk, 'APPROVED', actor=self.manager)
+        hr.payroll_state(payroll.pk, 'APPROVED', actor=self.manager, salary_evidence='Approved rate for this period')
+        self.assertEqual(client.post(url, {'period': self.period.pk}).status_code, 302)
+        payroll.refresh_from_db()
+        self.assertEqual(payroll.status, 'APPROVED')
+
     def test_payroll_unconfirmed_ignored_approval_freezes_edits(self):
         schedule=self.approved_schedule()
         Attendance.objects.create(employee=self.employee,work_schedule=schedule,work_date=self.day,check_in_time=schedule.start_at,check_out_time=schedule.end_at)
@@ -241,6 +303,9 @@ class Module07PersonnelTests(Module07Fixtures,TestCase):
         self.assertEqual(c.get(reverse('payroll_detail',args=[payroll.pk])).status_code,200); self.assertEqual(c.get(reverse('payroll_list')).status_code,403)
         c.force_login(self.customer); self.assertEqual(c.get(reverse('payroll_detail',args=[payroll.pk])).status_code,404); self.assertEqual(c.get(reverse('my_work')).status_code,403)
     def test_dashboard_revenue_order_stock_employee_attendance_real(self):
+        from django.contrib.auth.models import Permission
+        self.staff.user_permissions.add(*Permission.objects.filter(content_type__app_label='customers',
+            codename__in=['add_invoice','add_payment','change_payment']))
         self.manual_attendance(self.approved_schedule()); self.order(customer=self.customer)
         sections=dict(report_data(self.manager)); self.assertEqual(dict(sections['Đơn / Khách / Đặt bàn'])['Order'],1)
         self.assertEqual(dict(sections['Doanh thu Payment SUCCEEDED'])['Thực thu'],0)
@@ -294,10 +359,13 @@ class Module07CartTransactionTests(Module07Fixtures,TransactionTestCase):
         self.promotion();c=Client();c.force_login(self.customer)
         self.assertEqual(c.post(reverse('combo_cart',args=[combo.pk]),{}).status_code,302)
         cart=c.get(reverse('customer_cart'));self.assertContains(cart,'Combo only');self.assertNotContains(cart,'Giỏ món đang chờ bạn')
-        self.assertContains(c.get(reverse('customer_booking')),'120')
-        data={'name':'Customer','phone':'0912345678','date':str(timezone.localdate()+timedelta(days=2)),'time':'18:00','guests':'2'}
+        self.assertContains(c.get(reverse('customer_booking'), {'view':'new'}),'120')
+        data={'name':'Customer','phone':'0912345678','date':str(timezone.localdate()+timedelta(days=2)),'time':'18:00','guests':'2','selected_table':self.table.pk}
         self.assertEqual(c.post(reverse('customer_booking'),data).status_code,302);self.assertEqual(Booking.objects.get().food_subtotal,120)
-        self.assertEqual(c.session.get('combo_cart'),{});self.assertContains(c.get(reverse('customer_offers')),'SAVE')
+        self.assertEqual(c.session.get('combo_cart'),{})
+        offers = c.get(reverse('customer_offers'))
+        self.assertRedirects(offers, reverse('loyalty_customer'), status_code=301)
+        self.assertNotContains(c.get(reverse('loyalty_customer')), 'SAVE')
 
 class Module07ConcurrencyTests(Module07Fixtures,TransactionTestCase):
     def setUp(self): self.initialize(); self.personnel()
@@ -311,10 +379,16 @@ class Module07ConcurrencyTests(Module07Fixtures,TransactionTestCase):
                 except ValidationError: return 'rejected'
             finally: connections.close_all()
         with ThreadPoolExecutor(max_workers=2) as pool: return list(pool.map(run,[0,1]))
-    def test_voucher_last_use_two_orders_one_success(self):
+    def test_retired_voucher_rejects_concurrent_posts_without_changing_history(self):
         promo=self.promotion(usage_limit=1); orders=[self.order(customer=self.customer) for i in range(2)]
-        result=self.race(lambda i:apply_voucher(orders[i].pk,promo.code,actor=User.objects.get(pk=self.customer.pk)))
-        self.assertEqual(sorted(result),['ok','rejected']); promo.refresh_from_db(); self.assertEqual(promo.used_count,1)
+        def submit(index):
+            client = Client()
+            client.force_login(User.objects.get(pk=self.customer.pk))
+            self.assertEqual(client.post(f'/purchases/{orders[index].pk}/voucher/', {'code': promo.code}).status_code, 404)
+        self.assertEqual(self.race(submit), ['ok', 'ok'])
+        promo.refresh_from_db()
+        self.assertEqual(promo.used_count, 0)
+        self.assertFalse(Order.objects.filter(pk__in=[order.pk for order in orders], promotion__isnull=False).exists())
     def test_schedule_overlap_concurrent_same_employee_one_success(self):
         def create(i):
             form=ScheduleForm({'employee':self.employee.pk,'shift':self.shift.pk,'work_date':self.day}); assert form.is_valid()

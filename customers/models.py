@@ -8,6 +8,7 @@ from django.utils import timezone
 
 
 class Booking(models.Model):
+    online_request_key = models.UUIDField(null=True, unique=True, editable=False)
     promotion_code = models.CharField(max_length=40, blank=True, editable=False)
     class Status(models.TextChoices):
         PENDING = 'PENDING', 'Chờ xác nhận'
@@ -153,6 +154,7 @@ class RestaurantTable(models.Model):
     area = models.ForeignKey(Area, on_delete=models.PROTECT, related_name='tables', verbose_name='Khu vực')
     code = models.CharField('Mã bàn', max_length=30, unique=True)
     capacity = models.PositiveSmallIntegerField('Sức chứa')
+    qr_token = models.UUIDField(default=uuid.uuid4, unique=True, null=True, editable=False)
     status = models.CharField('Trạng thái vận hành', max_length=12, choices=Status.choices, default=Status.AVAILABLE)
     is_active = models.BooleanField('Đang hoạt động', default=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -242,6 +244,18 @@ class RecipeIngredient(models.Model):
 
 
 class Order(models.Model):
+    DEMO_TRANSACTION_PREFIX = '[DEMO customer transactions '
+
+    @property
+    def display_number(self):
+        if self.pk and self.created_at:
+            return f'ĐH-{timezone.localtime(self.created_at):%y%m%d}-{self.pk}'
+        return self.order_number
+
+    @property
+    def is_demo_transaction(self):
+        return self.note.startswith(self.DEMO_TRANSACTION_PREFIX)
+
     promotion = models.ForeignKey('Promotion', null=True, blank=True, on_delete=models.PROTECT, editable=False)
     promotion_snapshot = models.JSONField(default=dict, blank=True, editable=False)
     order_number = models.CharField(max_length=50, unique=True, default=generate_order_number, editable=False)
@@ -278,6 +292,35 @@ class Order(models.Model):
             models.CheckConstraint(condition=models.Q(subtotal__gte=0,discount_amount__gte=0,total_amount__gte=0,discount_amount__lte=models.F('subtotal'),total_amount=models.F('subtotal')-models.F('discount_amount')), name='order_amounts_valid'),
             models.CheckConstraint(condition=(models.Q(order_type='DINE_IN',table__isnull=False)|models.Q(order_type='TAKEAWAY',table__isnull=True)), name='order_type_table_valid'),
         ]
+
+
+class TableServiceRequest(models.Model):
+    class Status(models.TextChoices):
+        PENDING = 'PENDING', 'Chờ xác nhận'
+        APPROVED = 'APPROVED', 'Đã duyệt'
+        REJECTED = 'REJECTED', 'Đã từ chối'
+
+    table = models.ForeignKey(RestaurantTable, on_delete=models.PROTECT)
+    customer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    qr_token = models.UUIDField(editable=False)
+    request_key = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    order = models.ForeignKey(Order, null=True, blank=True, on_delete=models.PROTECT)
+    status = models.CharField(max_length=8, choices=Status.choices, default=Status.PENDING)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        default_permissions = ()
+        constraints = [models.UniqueConstraint(fields=['table', 'customer'], condition=models.Q(status='PENDING'),
+                                              name='one_pending_service_request_per_customer_table')]
+
+
+class TableOrderSubmission(models.Model):
+    request_key = models.UUIDField(primary_key=True, editable=False)
+    order = models.ForeignKey(Order, on_delete=models.PROTECT, related_name='table_qr_submissions')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        default_permissions = ()
 
 
 class OrderItem(models.Model):
@@ -490,14 +533,15 @@ class StockMovement(models.Model):
             models.CheckConstraint(condition=models.Q(order_item__isnull=True)|models.Q(movement_type='ORDER_USAGE',order__isnull=False,receipt__isnull=True,issue__isnull=True),name='movement_orderitem_reference_valid'),
         ]
 
-from .module07_models import Topping, Combo, ComboItem, Promotion, Review, RestaurantInfo, Position, Employee, Shift, WorkSchedule, Attendance, PayrollPeriod, Payroll, Conversation, ConversationParticipant, Message
+from .module07_models import Topping, Combo, ComboItem, Promotion, Review, RestaurantReview, RestaurantInfo, Position, Employee, Shift, WorkSchedule, ShiftDemand, ShiftRegistration, Attendance, PayrollPeriod, Payroll, Conversation, ConversationParticipant, Message
 from .ai_models import IngredientSupplyPolicy, FaceProfile, FaceEmbedding, FaceAudit, FaceChallenge, AIConversation, AIMessage
 from .location_models import AttendanceLocationPolicy,AttendanceLocationEvent
 from .operations_models import PurchaseOrder, PurchaseOrderItem, PurchaseReceiving, CustomerLoyalty, LoyaltyTransaction, AuditLog, BookingVisit, BookingWaitlist
 from .deposit_models import BookingDeposit, StripeCheckoutAttempt, StripeWebhookEvent
 from .table_assignment_models import TableServiceAssignment
-from .table_session_models import TableSession
 
-from .membership_models import MembershipPolicy, MembershipDiscount, InvoiceRefund
-from .roster_models import RosterWeek,ShiftRegistration
 from .recipe_reference_models import RecipeReference
+from .membership_models import InvoiceRefund, MembershipDiscount, MembershipPolicy
+
+from .table_session_models import TableSession
+from .roster_models import RosterWeek, RosterShiftRegistration

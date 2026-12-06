@@ -1,0 +1,15 @@
+{% extends management_base %}
+{% block admin_content %}
+<section class="panel">
+  <h1>Đánh giá nhà hàng</h1>
+  <p><a href="{% url 'reviews' %}?kind=dish">Quản lý đánh giá món</a></p>
+  <form method="get"><input type="hidden" name="kind" value="restaurant"><label>Tìm kiếm <input name="q" value="{{ request.GET.q }}"></label><label>Số sao <input name="rating" type="number" min="1" max="5" value="{{ request.GET.rating }}"></label><button>Lọc</button></form>
+  {% for review in reviews %}<article>
+    <h2>{{ review.order.customer.username }} · {{ review.rating }}/5</h2>
+    <p>{{ review.comment }}</p><time datetime="{{ review.created_at|date:'c' }}">{{ review.created_at|date:"d/m/Y H:i" }}</time>
+    {% if can_moderate %}<form method="post" action="{% url 'restaurant_review_visibility' review.pk %}">{% csrf_token %}<button>{% if review.is_visible %}Ẩn{% else %}Hiện{% endif %} đánh giá</button></form>{% endif %}
+  </article>{% empty %}<p>Chưa có đánh giá phù hợp.</p>{% endfor %}
+  {% if reviews.has_previous %}<a href="?kind=restaurant&amp;q={{ request.GET.q|urlencode }}&amp;rating={{ request.GET.rating|urlencode }}&amp;page={{ reviews.previous_page_number }}">Trang trước</a>{% endif %}
+  {% if reviews.has_next %}<a href="?kind=restaurant&amp;q={{ request.GET.q|urlencode }}&amp;rating={{ request.GET.rating|urlencode }}&amp;page={{ reviews.next_page_number }}">Trang sau</a>{% endif %}
+</section>
+{% endblock %}

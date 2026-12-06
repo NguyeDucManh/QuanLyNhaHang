@@ -1,0 +1,28 @@
+{% extends 'index.html' %}
+{% load static money %}
+{% block admin_content %}
+<link rel="stylesheet" href="{% static 'ui/operational-v5.css' %}">
+<div class="sr-v5">
+<header><h1>Gợi ý món ăn</h1><p>Dựa trên hóa đơn đã tất toán, trừ hoàn tiền toàn phần, giao dịch mô phỏng và món đã hủy.</p></header>
+<form class="v5-card v5-row" method="get"><label>Khách hàng <select name="customer">{% for user in customers %}<option value="{{ user.pk }}"{% if selected.pk == user.pk %} selected{% endif %}>{{ user.get_full_name|default:user.username }}</option>{% endfor %}</select></label><button class="view-button">Xem phân tích</button></form>
+<section class="v5-card v5-stack">
+<h2>Hồ sơ và sở thích</h2><p>Thẻ gợi ý chatbot đã gửi · {{ chat_cards_issued }}. Chưa có dữ liệu đo lượt xem, lượt chọn và mua theo nguồn gợi ý.</p>{% if favorites %}<details><summary>Món thường mua</summary><ul>{% for name,count in favorites %}<li>{{ name }} · {{ count }} phần</li>{% endfor %}</ul></details>{% endif %}
+{% if selected %}<p><strong>{{ selected.get_full_name|default:selected.username }}</strong> · {{ selected.username }} · {{ portions }} phần đã mua</p>{% endif %}
+{% if price_range %}<p>Khoảng giá đã mua · {{ price_range.0|money }} – {{ price_range.1|money }}</p>{% endif %}
+{% for name,count in categories %}<div><label>{{ name }} · {{ count }} phần <meter min="0" max="{{ portions }}" value="{{ count }}">{{ count }}</meter></label></div>{% empty %}<p>Chưa có lịch sử mua đủ điều kiện.</p>{% endfor %}
+{% if history %}<details><summary>Lịch sử gọi món gần đây</summary><ul>{% for line in history %}<li>{{ line.order.invoice.paid_at|date:"d/m/Y" }} · {{ line.item_name }} × {{ line.quantity }} · {{ line.unit_price|money }}</li>{% endfor %}</ul></details>{% endif %}
+</section>
+<section class="v5-stack"><h2>Top 5 món gợi ý</h2>
+<p>{% if mode == 'hybrid' %}Hybrid · Trọng số cộng tác {{ alpha|floatformat:2 }}, phần còn lại từ nội dung.{% elif mode == 'content' %}Content-Based · Chưa có đủ tín hiệu mua chung từ khách khác.{% else %}Khách mới · Ưu tiên món bán nhiều từ hóa đơn đủ điều kiện.{% endif %}</p>
+<p data-metric="Cosine similarity">Điểm nội dung dùng độ tương đồng cosine theo danh mục, nhóm giá và nguyên liệu. Với đề xuất cá nhân, ưu tiên món chưa mua và trừ 0,12 điểm cho mỗi món cùng danh mục đã chọn.</p>
+<div class="v5-grid v5-three">{% for row in recommendations %}<article class="v5-card v5-stack">
+<img src="{{ row.dish.image }}" alt="{{ row.item.name }}" loading="lazy" style="width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:8px">
+<h3>{{ forloop.counter }}. {{ row.item.name }}</h3><strong>{{ row.item.price|money }}</strong><p>{{ row.reason }}</p><p>{{ row.dish.stock_label }}</p>
+{% if row.score != None %}<dl><div class="v5-field"><dt>Content-Based</dt><dd>{{ row.content|floatformat:3 }}</dd></div><div class="v5-field"><dt>Collaborative</dt><dd>{{ row.collaborative|floatformat:3|default:"—" }}</dd></div><div class="v5-field"><dt>Điểm phù hợp</dt><dd>{{ row.score|floatformat:3 }}</dd></div><div class="v5-field"><dt>Sau xếp hạng</dt><dd>{{ row.rank_score|floatformat:3 }}</dd></div></dl>{% endif %}
+</article>{% empty %}<p>Chưa có món đủ điều kiện phục vụ.</p>{% endfor %}</div>
+</section>
+<section class="v5-card v5-stack"><h2>Đánh giá theo thời gian</h2>
+{% for method, metrics in evaluation.items %}<p>{{ method }} · {% if metrics.users %}{{ metrics.users }} khách · Precision@5 {{ metrics.precision_at_5|floatformat:3 }} · Recall@5 {{ metrics.recall_at_5|floatformat:3 }} · F1 {{ metrics.f1_at_5|floatformat:3 }} · Hit Rate {{ metrics.hit_rate|floatformat:3 }} · NDCG {{ metrics.ndcg_at_5|floatformat:3 }} · Coverage {{ metrics.coverage|floatformat:3 }} · Diversity {{ metrics.diversity|floatformat:3 }}{% else %}Chưa có khách đủ điều kiện trong tập kiểm tra.{% endif %}</p>{% empty %}<p>Chưa đủ mốc giao dịch thật để tính Precision@5 và Recall@5.</p>{% endfor %}
+<p>Ít khách mua lặp hoặc ít món được nhiều khách cùng mua làm tín hiệu cộng tác thưa. Ưu tiên món mới cũng có thể giảm điểm khi khách mua lại món cũ trong tập kiểm tra.</p></section>
+</div>
+{% endblock %}

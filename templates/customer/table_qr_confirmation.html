@@ -1,0 +1,27 @@
+{% extends 'customer/base.html' %}{% load money static %}
+{% block title %}Gọi món thành công | Smart Restaurant{% endblock %}
+{% block content %}
+<section class="container section">
+  <article class="form-card qr-receipt" {% if service_dispatch_enabled %}data-service-queue data-service-socket="/ws/customer/table-service/" aria-live="polite"{% endif %}>
+    <h1><span class="qr-receipt-check" aria-hidden="true">✓</span> GỌI MÓN THÀNH CÔNG!</h1>
+    <p>Nhà hàng đã xác nhận đơn hàng của quý khách. Quý khách vui lòng chờ lên món.</p>
+    <p><strong>Bàn {{ order.table.code }} · {{ order.table.area.name }}</strong></p>
+    <p class="qr-order-reference">{{ order.order_number }}</p>
+    {% include 'customer/table_service_assignee.html' %}
+    <p>{{ order.get_status_display }} · <time datetime="{{ receipt.created_at|date:'c' }}">{{ receipt.created_at|date:'H:i d/m/Y' }}</time></p>
+    <h2>Món vừa gọi</h2>
+    <ul>{% for item in lines %}<li>{{ item.item_name }} × {{ item.quantity }} · {{ item.line_total|money }}</li>{% endfor %}</ul>
+    <p><strong>Tạm tính lượt gọi này {{ subtotal|money }}</strong></p>
+    {% if order.membership_discount.selected == 'MEMBERSHIP' and order.discount_amount %}
+      <p>Ưu đãi thành viên trên đơn {{ order.discount_amount|money }}</p>
+    {% endif %}
+    {% if not order.booking_id %}<p>Gọi món trực tiếp tại bàn không cần đặt cọc.</p>{% endif %}
+    <div class="qr-receipt-actions">
+      <a class="button" href="{% url 'table_qr_order' order.pk %}">Theo dõi đơn hàng</a>
+      <a class="button button-secondary" href="{% url 'table_qr_order' order.pk %}#ordered-items">Xem các món đã gọi</a>
+      {% if can_add %}<a class="button button-secondary" href="{% url 'customer_menu' %}">Tiếp tục gọi món</a>{% endif %}
+    </div>
+  </article>
+</section>
+{% if service_dispatch_enabled %}<script defer src="{% static 'ui/qr-service.js' %}"></script>{% endif %}
+{% endblock %}

@@ -1,0 +1,45 @@
+{% load static %}
+{{ form.selected_table }}{{ form.selected_table.errors }}
+<fieldset class="booking-when">
+  <legend>Ngày, giờ và số khách</legend>
+  <div class="form-grid">
+    <div class="field">{{ form.date.label_tag }}{{ form.date }}{{ form.date.errors }}</div>
+    <div class="field">{{ form.time.label_tag }}{{ form.time }}{{ form.time.errors }}</div>
+    <div class="field">{{ form.guests.label_tag }}{{ form.guests }}{{ form.guests.errors }}</div>
+    <div class="field">{{ form.preferred_area.label_tag }}{{ form.preferred_area }}{{ form.preferred_area.errors }}</div>
+  </div>
+</fieldset>
+<section class="booking-floor" data-booking-floor data-availability-url="{% url 'booking_availability' %}" aria-labelledby="booking-floor-title">
+  <h2 id="booking-floor-title">Sơ đồ bàn</h2>
+  <ul class="floor-legend" aria-label="Chú thích">
+    <li data-state="available">Bàn trống</li><li data-state="reserved">Đã đặt</li>
+    <li data-state="serving">Đang phục vụ</li><li data-state="maintenance">Tạm ngừng</li>
+  </ul>
+  <p class="help-text">Màu của bàn thể hiện khung giờ đã chọn. Trạng thái phục vụ hiện tại hiển thị riêng trên từng bàn.</p>
+  <p class="booking-availability" data-booking-availability role="status">Chọn ngày, giờ và số khách để xem sơ đồ.</p>
+  <div data-floor-groups></div>
+  <p data-floor-selection role="status"></p>
+  <template data-floor-table>
+    <article class="floor-table-card">
+    <button type="button" class="floor-table" aria-pressed="false">
+      <svg viewBox="0 0 48 40" width="48" height="40" aria-hidden="true"><rect x="13" y="10" width="22" height="20" rx="5"/><path d="M19 5h10M19 35h10M8 15v10M40 15v10"/></svg>
+      <strong data-code></strong><span data-capacity></span><span data-slot></span><small data-current></small>
+    </button>
+    </article>
+  </template>
+</section>
+<fieldset data-booking-contact>
+  <legend>Thông tin khách</legend>
+  {% if user.is_authenticated %}
+  <div class="form-grid">
+    <div class="field">{{ form.name.label_tag }}{{ form.name }}{{ form.name.errors }}</div>
+    <div class="field">{{ form.phone.label_tag }}{{ form.phone }}{{ form.phone.errors }}</div>
+  </div>
+  <div class="field">{{ form.note.label_tag }}{{ form.note }}{{ form.note.errors }}</div>
+  <p class="help-text">Tiền cọc đặt bàn online: 200.000 ₫.</p>
+  {% else %}
+  <p>Đăng nhập để điền thông tin liên hệ và xác nhận bàn đã chọn.</p>
+  {% endif %}
+</fieldset>
+<noscript><p>Bật JavaScript để xem sơ đồ và chọn bàn.</p></noscript>
+<script defer src="{% static 'ui/booking-floor.js' %}"></script>

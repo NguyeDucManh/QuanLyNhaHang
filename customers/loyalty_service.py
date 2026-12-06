@@ -30,6 +30,12 @@ def earn_invoice(invoice_id,*,actor=None):
     invoice=Invoice.objects.select_related('order').get(pk=invoice_id)
     order=invoice.order
     if invoice.status!='PAID' or order.status!='COMPLETED' or not order.customer_id: return None
+    from .rbac import get_assigned_role
+    if get_assigned_role(order.customer) != 'CUSTOMER':
+        return None
+    from .membership_service import eligible_invoices, enabled, status
+    if enabled() and not eligible_invoices().filter(pk=invoice_id).exists():
+        return None
     if not invoice.payments.filter(status='SUCCEEDED').exists() and not (invoice.booking_deposit_id and invoice.booking_deposit.status=='SUCCEEDED' and invoice.balance_due==0): return None
     # Customer row serializes account creation and invoice retries across all payments.
     get_user_model().objects.select_for_update().get(pk=order.customer_id)
@@ -42,7 +48,6 @@ def earn_invoice(invoice_id,*,actor=None):
     account = CustomerLoyalty.objects.select_for_update().get(pk=account.pk)
     account.points_balance += points
     account.lifetime_points += points
-    from .membership_service import enabled,status
     account.tier = status(order.customer_id)['tier'] if enabled() else tier_for(account.lifetime_points)
     save_validated(account)
     with audit_actor(actor):

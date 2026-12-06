@@ -1,0 +1,22 @@
+{% load money ui_vi l10n %}
+<section class="staff-card payroll-summary">
+  <h2>{% if payroll.paid_at %}Thu nhập thực nhận đã ghi nhận chi trả{% else %}Thu nhập thực nhận dự kiến{% endif %}</h2>
+  <p><strong>{{ payroll.net_salary|money }}</strong> · Tổng thu nhập {{ payroll.gross_salary|money }}</p>
+  <p>{{ standard_hours }} giờ chuẩn · Đơn giá {{ hourly_rate|money }}/giờ</p>
+  <p>{{ payroll.employee.employee_code }} · {{ payroll.employee.position.name }}</p>
+  <button type="button" onclick="window.print()">In phiếu lương</button>
+</section>
+<section class="staff-card"><h2>Cơ cấu thu nhập</h2>
+{% if payroll.gross_salary %}<dl class="staff-payroll-bars">
+{% for label,amount in income_parts %}<div><dt>{{ label }}</dt><dd><progress value="{{ amount|unlocalize }}" max="{{ payroll.gross_salary|unlocalize }}" aria-label="{{ label }}"></progress> {{ amount|money }}</dd></div>{% endfor %}
+</dl>{% else %}<p>Chưa có khoản thu nhập được ghi nhận trong kỳ này.</p>{% endif %}
+<p>Khấu trừ {{ payroll.deduction|money }}</p>
+</section>
+<section class="staff-card"><h2>Giờ chấm công trong kỳ</h2>
+{% if worked_days %}<p>Thời gian từ lúc vào đến lúc ra theo bản chấm công đã xác nhận.</p><dl class="staff-payroll-bars">
+{% for day,hours in worked_days %}<div><dt>{{ day|date:'d/m' }}</dt><dd><progress value="{{ hours|unlocalize }}" max="{{ max_daily_hours|unlocalize }}" aria-label="Giờ ngày {{ day|date:'d/m' }}"></progress> {{ hours|floatformat:2 }} giờ</dd></div>{% endfor %}
+</dl>{% else %}<p>Chưa có lượt công đủ thời điểm vào và ra trong phiếu này.</p>{% endif %}
+</section>
+<section class="staff-card"><h2>Lịch sử bảng lương</h2><ul>
+{% for row in payroll_history %}<li><a href="{% url 'payroll_detail' row.pk %}">{{ row.period }}</a> · {{ row.status|ui_vi }} · {{ row.net_salary|money }}</li>{% endfor %}
+</ul></section>

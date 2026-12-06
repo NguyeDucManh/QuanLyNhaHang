@@ -163,7 +163,8 @@ class SEOTests(TestCase):
         with patch('customers.ai.hybrid_service.recommend', side_effect=AssertionError('unused ML')) as recommend:
             response = self.client.get('/')
             self.assertEqual(response.status_code, 200)
-            self.assertContains(response, 'name="guests" type="number" min="1" max="20"')
+            self.assertNotContains(response, 'name="guests"')
+            self.assertContains(response, reverse('customer_booking'))
             recommend.assert_not_called()
 
     @override_settings(GOOGLE_SITE_VERIFICATION='qa-verification-token')

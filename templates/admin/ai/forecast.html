@@ -1,1 +1,47 @@
-{% extends 'index.html' %}{% load ui_vi %}{% block admin_content %}<h1>Dự báo nhu cầu</h1>{% include 'admin/ai/nav.html' %}<section class="panel"><form method="get"><label>Khoảng dự báo <select name="days"><option>7</option><option>14</option><option>30</option></select></label><button>Xem</button></form>{% if error %}<p role="alert">{{ error }}</p>{% endif %}{% if result %}<p>{{ result.metadata.data_provenance.real_days }} ngày thật / {{ result.metadata.data_provenance.synthetic_days }} ngày mô phỏng · phiên bản {{ result.version }}.</p><p>Dự báo bắt đầu {{ result.forecast_origin }} từ ngày cuối tập dữ liệu. 30 ngày là dự báo thăm dò; khuyến mãi tương lai mặc định không có.</p><h2>Doanh thu · Mô hình tốt nhất: {{ summary.best_model }}</h2><p>Huấn luyện {{ summary.train_range|join:' → ' }} · Kiểm định {{ summary.validation_range|join:' → ' }} · Kiểm tra {{ summary.test_range|join:' → ' }}</p><div class="table-scroll"><table><thead><tr><th>Mô hình</th><th>Sai số tuyệt đối trung bình</th><th>Sai số bình phương trung bình</th><th>Sai số phần trăm trung bình (%)</th><th>Số giá trị bằng không loại khỏi Sai số phần trăm trung bình</th></tr></thead><tbody>{% for name,m in summary.metrics.items %}<tr><td>{{ name|ui_vi }}</td><td>{{ m.MAE|floatformat:2 }}</td><td>{{ m.RMSE|floatformat:2 }}</td><td>{{ m.MAPE|floatformat:2 }}</td><td>{{ m.mape_excluded_zeros }}</td></tr>{% endfor %}</tbody></table></div><h2>Thực tế / Dự báo trên tập kiểm tra</h2>{{ summary.actual_vs_predicted|json_script:'forecast-test-data' }}<canvas id="forecast-chart" width="900" height="320" style="width:100%;max-width:900px" aria-label="Doanh thu thực tế và dự báo trên tập kiểm tra"></canvas><p>Đường xanh: Thực tế · Đường cam: Dự báo.</p><h2>Mức ảnh hưởng của đặc trưng / hệ số</h2><p>{{ summary.feature_importance|ui_vi }}</p><h2>{{ result.days }} ngày tới</h2><div class="table-scroll"><table><thead><tr><th>Chuỗi dữ liệu</th><th>Ngày</th><th>Dự báo</th></tr></thead><tbody>{% for key,rows in result.series.items %}{% for row in rows %}<tr><td>{{ key|ui_vi }}</td><td>{{ row.date }}</td><td>{{ row.predicted|floatformat:2 }}</td></tr>{% endfor %}{% endfor %}</tbody></table></div>{% endif %}</section>{% endblock %}
+{% extends 'index.html' %}{% load ui_vi static money %}
+{% block admin_content %}<link rel="stylesheet" href="{% static 'ui/operational-v5.css' %}"><h1>Dự báo nhu cầu</h1>{% include 'admin/ai/nav.html' %}
+<section class="panel"><form method="get">{% include 'admin/ai/_forecast_source.html' %}<label>Khoảng dự báo <select name="days">
+<option value="7" {% if selected_days == '7' %}selected{% endif %}>7</option>
+<option value="14" {% if selected_days == '14' %}selected{% endif %}>14</option>
+<option value="30" {% if selected_days == '30' %}selected{% endif %}>30</option>
+</select></label><button>Xem</button></form>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+<section class="sr-v5">
+  <header><h2>Dự báo nhu cầu kinh doanh</h2>
+    {% if operational %}<p>{{ operational.orders }} đơn quan sát · {{ operational.demo_orders }} đơn mô phỏng · cập nhật {{ operational.updated_at|date:"d/m/Y H:i" }}</p>{% endif %}
+  </header>
+  {% if operational.series %}
+    <div class="v5-grid v5-four">
+      <div class="v5-tile"><span>Đơn trung bình/ngày</span><strong>{{ operational.orders_per_day|floatformat:2 }}</strong></div>
+      <div class="v5-tile"><span>Phần món trung bình/ngày</span><strong>{{ operational.portions_per_day|floatformat:2 }}</strong></div>
+      <div class="v5-tile"><span>Đơn dự kiến</span><strong>{{ totals.order_count|floatformat:1 }}</strong></div>
+      <div class="v5-tile"><span>Giá trị hóa đơn dự kiến</span><strong>{{ totals.revenue|money }}</strong></div>
+    </div>
+    <section class="v5-card v5-stack"><h2>Nhu cầu đơn hàng theo ngày</h2>
+      {% include 'admin/ai/_v5_chart.html' with chart_label="Đơn quan sát và dự báo" %}
+      <p>Xanh nhạt · quan sát 7 ngày gần nhất. Xanh đậm · dự báo {{ selected_days }} ngày.</p>
+      <p>Baseline trung bình theo thứ trong tuần, từ {{ operational.history_days }} ngày kể từ {{ operational.start|date:"d/m/Y" }}, tính cả ngày không có đơn. {% if source == 'demo' or source == 'combined' %}Có dữ liệu mô phỏng phục vụ nghiên cứu.{% endif %}</p>
+    </section>
+    <section class="v5-card v5-stack"><h2>Nhu cầu từng món</h2>
+      <p>{{ totals.portion_count|floatformat:1 }} phần dự kiến · ghi nhận {{ operational.combo_portions }} phần thuộc combo và {{ operational.topping_portions }} phần có topping trong dữ liệu lịch sử.</p>
+      <div class="table-scroll"><table><thead><tr><th>Món</th><th>Phần dự kiến</th></tr></thead><tbody>{% for name, quantity in dishes %}<tr><td>{{ name }}</td><td>{{ quantity|floatformat:1 }}</td></tr>{% endfor %}</tbody></table></div>
+      {% if totals.recorded_guests != None %}<p>Khách dự kiến có ghi nhận check-in · {{ totals.recorded_guests|floatformat:1 }}</p>{% else %}<p>Chưa đủ dữ liệu check-in để ước tính số khách.</p>{% endif %}
+    </section>
+  {% else %}<div class="v5-card">Chưa đủ ngày có giao dịch đã thanh toán để dự báo vận hành từ PostgreSQL.</div>{% endif %}
+</section>
+{% if result %}
+{% if result.metadata.data_provenance.synthetic_days or not result.metadata.data_provenance.real_days %}<p class="message warning">Kết quả nghiên cứu có dữ liệu mô phỏng hoặc chưa xác minh nguồn; không phải dự báo vận hành từ toàn bộ dữ liệu thực tế.</p>{% endif %}
+<p>{{ result.metadata.data_provenance.real_days }} ngày thật / {{ result.metadata.data_provenance.synthetic_days }} ngày mô phỏng · phiên bản {{ result.version }}.</p>
+<p>Dự báo bắt đầu {{ result.forecast_origin }} từ ngày cuối tập dữ liệu. 30 ngày là dự báo thăm dò; khuyến mãi tương lai mặc định không có.</p>
+<h2>Doanh thu · Mô hình tốt nhất: {{ summary.best_model }}</h2>
+<p>Huấn luyện {{ summary.train_range|join:' → ' }} · Kiểm định {{ summary.validation_range|join:' → ' }} · Kiểm tra {{ summary.test_range|join:' → ' }}</p>
+<div class="table-scroll"><table><thead><tr><th>Mô hình</th><th>Sai số tuyệt đối trung bình (MAE)</th><th>Căn sai số bình phương trung bình (RMSE)</th><th>Sai số phần trăm trung bình (MAPE, %)</th><th>Số giá trị bằng không loại khỏi MAPE</th></tr></thead><tbody>
+{% for name,m in summary.metrics.items %}<tr><td>{{ name|ui_vi }}</td><td>{{ m.MAE|floatformat:2 }}</td><td>{{ m.RMSE|floatformat:2 }}</td><td>{% if m.MAPE != None %}{{ m.MAPE|floatformat:2 }}{% else %}Không xác định{% endif %}</td><td>{{ m.mape_excluded_zeros }}</td></tr>{% endfor %}
+</tbody></table></div>
+<h2>Giá trị tập kiểm tra / Dự báo</h2>{{ summary.actual_vs_predicted|json_script:'forecast-test-data' }}
+<canvas id="forecast-chart" data-model="{{ summary.best_model }}" width="900" height="320" style="width:100%;max-width:900px" aria-label="Giá trị tập kiểm tra và dự báo của mô hình được chọn"></canvas>
+<p data-forecast-chart-status role="status"></p><p>Đường xanh: Giá trị tập kiểm tra · Đường cam: Dự báo. Mô hình: {{ summary.best_model }}.</p>
+<h2>Mức ảnh hưởng của đặc trưng / hệ số</h2><p>{{ summary.feature_importance|ui_vi }}</p>
+<h2>{{ result.days }} ngày kể từ mốc dự báo</h2><div class="table-scroll"><table><thead><tr><th>Chuỗi dữ liệu</th><th>Ngày</th><th>Dự báo</th></tr></thead><tbody>{% for key,rows in result.series.items %}{% for row in rows %}<tr><td>{{ key|ui_vi }}</td><td>{{ row.date }}</td><td>{{ row.predicted|floatformat:2 }}</td></tr>{% endfor %}{% endfor %}</tbody></table></div>
+{% else %}<p>Chưa có kết quả dự báo hợp lệ cho lựa chọn này.</p>{% endif %}
+</section>{% endblock %}

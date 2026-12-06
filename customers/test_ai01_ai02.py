@@ -60,12 +60,66 @@ class InitialInventoryTests(BusinessData,TestCase):
         self.assertEqual(StockReceipt.objects.get().status,'DRAFT')
 
 class GATests(Module07Fixtures,TestCase):
+    def test_staff_cannot_register_without_eleven_hours_rest(self):
+        from datetime import time
+        from .models import Shift, ShiftRegistration
+        from .personnel_service import schedule_state
+
+        evening = Shift.objects.create(name='Evening', start_time=time(16), end_time=time(23))
+        previous = self.schedule(date=self.start - timedelta(days=1), shift=evening)
+        schedule_state(previous.pk, 'APPROVED', actor=self.manager)
+        self.client.force_login(self.staff)
+        url = reverse('shift_registration')
+        data = {'date': str(self.start), 'shift': self.shift.pk, 'action': 'join'}
+        self.assertContains(self.client.get(url, {'date': self.start}), 'Không đủ 11 giờ nghỉ giữa hai ca.')
+        self.assertContains(self.client.post(url, data, follow=True), 'Không đủ 11 giờ nghỉ giữa hai ca.')
+        self.assertFalse(ShiftRegistration.objects.exists())
+        self.shift.start_time = time(10)
+        self.shift.save(update_fields=['start_time'])
+        self.assertContains(self.client.post(url, data, follow=True), 'Đã gửi đăng ký')
+        self.assertTrue(ShiftRegistration.objects.filter(employee=self.employee, shift=self.shift).exists())
+
+    def test_admin_can_approve_one_registration_directly(self):
+        from .models import ShiftRegistration
+
+        entry = ShiftRegistration.objects.create(employee=self.employee, shift=self.shift, work_date=self.start)
+        url = reverse('ai_schedules') + '?tab=registration'
+        payload = {'action': 'approve_registration', 'registration_id': entry.pk}
+        self.client.force_login(self.staff)
+        self.assertEqual(self.client.post(url, payload).status_code, 403)
+        self.client.force_login(self.admin)
+        self.assertContains(self.client.get(url), 'Chấp nhận và xếp ca')
+        self.assertContains(self.client.post(url, payload, follow=True), 'Đã xếp vào lịch')
+        self.assertRedirects(self.client.post(url, payload), url)
+        schedule = WorkSchedule.objects.get()
+        self.assertEqual((schedule.employee_id, schedule.shift_id, schedule.status),
+                         (self.employee.pk, self.shift.pk, 'APPROVED'))
+
     @classmethod
     def setUpTestData(cls):cls.initialize()
     def setUp(self):
         self.personnel();self.start=timezone.localdate()+timedelta(days=2);self.end=self.start+timedelta(days=2)
     def problem(self):return load_problem(self.start,self.end)
     def result(self,problem=None):return run_ga(problem or self.problem(),population_size=8,generations=8,random_seed=123)
+    def test_approved_coverage_closes_registration_and_cancellation_reopens_it(self):
+        from .models import ShiftRegistration
+        from .personnel_service import schedule_state
+
+        url = reverse('shift_registration')
+        data = {'action': 'join', 'date': str(self.start), 'shift': self.shift.pk}
+        self.client.force_login(self.staff)
+        schedule = self.schedule(date=self.start)
+        self.assertContains(self.client.get(url, {'date': self.start}), 'Còn thiếu 1 người')
+        schedule_state(schedule.pk, 'APPROVED', actor=self.manager)
+        page = self.client.get(url, {'date': self.start})
+        self.assertContains(page, 'Ca đã đủ người')
+        self.assertNotContains(page, 'value="join"')
+        self.assertContains(self.client.post(url, data, follow=True), 'Ca đã đủ người theo lịch đã duyệt.')
+        self.assertFalse(ShiftRegistration.objects.exists())
+        schedule_state(schedule.pk, 'CANCELLED', actor=self.manager)
+        self.assertContains(self.client.post(url, data, follow=True), 'Đã gửi đăng ký')
+        self.assertTrue(ShiftRegistration.objects.filter(employee=self.employee, shift=self.shift).exists())
+
     def test_population_fitness_missing_hard_and_genetic_operators(self):
         problem=self.problem();pop=initialize_population(problem,8,random.Random(1));self.assertEqual(len(pop),8)
         self.assertEqual(fitness(problem,(None,)*len(problem.seats)),-30000)
@@ -140,6 +194,69 @@ class GATests(Module07Fixtures,TestCase):
         self.assertEqual(c.post(reverse('ai_schedules'),{'action':'save','source':'MANUAL','status':'APPROVED','employee':self.customer.pk}).status_code,302)
         self.assertEqual(WorkSchedule.objects.filter(source='AI',status='DRAFT').count(),3)
         secured=Client(enforce_csrf_checks=True);secured.force_login(self.manager);self.assertEqual(secured.post(reverse('ai_schedules'),data).status_code,403)
+    def test_registered_employee_can_receive_published_shift(self):
+        from .models import ShiftRegistration
+
+        staff = Client()
+        staff.force_login(self.staff)
+        registration = reverse('shift_registration')
+        data = {'date': str(self.start), 'shift': self.shift.pk, 'action': 'join'}
+        self.assertEqual(staff.post(registration, data).status_code, 302)
+        self.assertEqual(staff.post(registration, data).status_code, 302)
+        self.assertEqual(ShiftRegistration.objects.filter(employee=self.employee).count(), 1)
+        manager = Client()
+        manager.force_login(self.manager)
+        url = reverse('ai_schedules')
+        response = manager.post(url, {'action':'preview', 'registered_only':'yes',
+            'start_date':str(self.start), 'end_date':str(self.end), 'population_size':8,
+            'generations':8, 'mutation_rate':.1, 'crossover_rate':.8, 'random_seed':123})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(WorkSchedule.objects.count(), 0)
+        self.assertEqual(len(response.context['rows']), 1)
+        self.assertEqual(manager.post(url, {'action':'publish'}).status_code, 302)
+        self.assertEqual(WorkSchedule.objects.get().status, 'APPROVED')
+        self.assertEqual(WorkSchedule.objects.get().employee_id, self.employee.pk)
+
+    def test_date_demand_controls_registration_and_shortages(self):
+        from .models import Position, ShiftDemand
+        url = reverse('ai_schedules')
+        data = {'action': 'demand', 'work_date': str(self.start), 'shift': self.shift.pk,
+                'position': self.employee.position_id, 'required_staff': 2}
+        self.client.force_login(self.manager)
+        self.assertEqual(self.client.post(url, data).status_code, 403)
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.post(url, data).status_code, 302)
+        self.assertEqual(self.client.post(url, data).status_code, 302)
+        self.assertEqual(ShiftDemand.objects.get().required_staff, 2)
+        second_position = Position.objects.create(name='Thu ngân kiểm thử')
+        self.assertEqual(self.client.post(url, {**data, 'position': second_position.pk, 'required_staff': 3}).status_code, 302)
+        self.assertEqual(ShiftDemand.objects.count(), 2)
+        self.client.force_login(self.staff)
+        registration_url = reverse('shift_registration')
+        response = self.client.get(registration_url, {'date': str(self.start)})
+        self.assertContains(response, 'Đăng ký ca')
+        self.assertContains(response, 'Nhu cầu: 2 người')
+        self.assertContains(response, f'href="{registration_url}" aria-current="page"')
+        self.assertRedirects(self.client.post(registration_url, {
+            'action': 'join', 'date': str(self.start), 'shift': self.shift.pk,
+        }), f'{registration_url}?date={self.start}')
+        self.assertContains(self.client.get(registration_url, {'date': str(self.start)}), 'Đã gửi đăng ký')
+        self.client.force_login(self.admin)
+        registrations = self.client.get(url, {'tab': 'registration'})
+        self.assertContains(registrations, self.employee.full_name)
+        self.assertContains(registrations, f'?tab=automatic&amp;date={self.start}')
+        automatic = self.client.get(url, {'tab': 'automatic', 'date': str(self.start)})
+        self.assertEqual(automatic.context['form']['start_date'].value(), self.start)
+        self.assertEqual(automatic.context['form']['end_date'].value(), self.start)
+        response = self.client.post(url, {'action': 'preview', 'registered_only': 'yes',
+            'start_date': str(self.start), 'end_date': str(self.start)})
+        shortages = {item['position']: item['count'] for item in response.context['proposal']['shortages']}
+        self.assertEqual(shortages, {self.employee.position.name: 1, second_position.name: 3})
+        self.assertEqual(self.client.post(url, {'action': 'publish'}).status_code, 302)
+        self.assertEqual(WorkSchedule.objects.get().employee_id, self.employee.pk)
+        self.client.force_login(self.staff)
+        self.assertContains(self.client.get(reverse('my_work'), {'tab': 'schedule', 'week': str(self.start)}), self.shift.name)
+
     def test_limits_and_past_dates_invalid(self):
         with self.assertRaises(ValidationError):load_problem(self.start,self.start+timedelta(days=14))
         with self.assertRaises(ValidationError):run_ga(self.problem(),population_size=201)
@@ -194,10 +311,10 @@ class RecommendationTests(BusinessData,TestCase):
     def test_public_no_technical_scores_or_client_customer_override_manager_only(self):
         self.completed();c=Client();c.force_login(self.customer)
         response=c.get(reverse('customer_home'));self.assertContains(response,'Gợi ý dành cho bạn');self.assertNotContains(response,'cosine_similarity');self.assertNotContains(response,'similarity score')
-        self.assertEqual(c.get('/management/recommendations/').status_code,404)
+        self.assertEqual(c.get(reverse('recommendation_demo')).status_code,403)
         self.assertEqual(c.get(reverse('customer_recommendations')+'?customer='+str(self.manager.pk)).status_code,200)
-        c.force_login(self.staff);self.assertEqual(c.get('/management/recommendations/').status_code,404)
-        c.force_login(self.manager);self.assertEqual(c.get('/management/recommendations/').status_code,404)
+        c.force_login(self.staff);self.assertEqual(c.get(reverse('recommendation_demo')).status_code,403)
+        c.force_login(self.manager);self.assertContains(c.get(reverse('recommendation_demo')),'Cosine similarity')
 
 class AISaveConcurrencyTests(Module07Fixtures,TransactionTestCase):
     def setUp(self):self.initialize();self.personnel()

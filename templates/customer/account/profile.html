@@ -1,2 +1,66 @@
-{% extends "customer/base.html" %}{% load ui_vi %}{% block title %}Tài khoản | Smart Restaurant{% endblock %}
-{% block content %}<section class="container section"><div class="form-card"><h1>Tài khoản của tôi</h1><p>Tên tài khoản: {{ user.username }}</p><p>Thư điện tử: {{ user.email|default:"Chưa cung cấp" }}</p><p>Họ tên: {{ user.get_full_name|default:"Chưa cung cấp" }}</p><p>Vai trò: {{ business_role|ui_vi }}</p><a class="button" href="{% url 'customer_booking' %}">Yêu cầu đặt bàn của tôi</a><section class="staff-card"><h2>Cập nhật thông tin liên hệ</h2><form method="post">{% csrf_token %}{{ profile_form.as_p }}<button>Lưu thông tin cá nhân</button></form><p class="help-text">Mã nhân viên và chức vụ do quản lý cập nhật. Tên tài khoản và quyền không thay đổi tại đây.</p></section></div></section>{% endblock %}
+﻿{% extends "customer/base.html" %}
+{% load static money l10n %}
+{% block title %}Tài khoản | Smart Restaurant{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{% static 'customer/css/account-profile.css' %}?v=member-profile">
+<section class="container section account-profile" aria-labelledby="account-title">
+  <header class="account-profile-header"><h1 id="account-title">Tài khoản của tôi</h1></header>
+  <div class="account-profile-grid">
+    <div class="account-profile-stack">
+      <section class="account-profile-summary" id="account-overview" aria-label="Tổng quan tài khoản">
+        {% with display_name=user.get_full_name|default:user.username %}
+          <span class="account-profile-avatar" aria-hidden="true">{{ display_name|first|upper }}</span>
+          <h2>{{ display_name }}</h2>
+        {% endwith %}
+        <p class="account-profile-username">@{{ user.username }}</p>
+        {% if member %}
+        <span class="account-tier" data-tier="{{ member.tier }}"><span aria-hidden="true">{% if member.tier == 'VIP' %}✦{% elif member.tier == 'GOLD' %}★{% elif member.tier == 'SILVER' %}◇{% else %}●{% endif %}</span> {{ member.tier }}</span>
+        <dl class="account-profile-stats">
+          <div><dt>Chi tiêu tích lũy</dt><dd>{{ member.spend|money }}</dd></div>
+          <div><dt>Giảm giá theo hạng</dt><dd>{% if discounts_enabled %}{{ member.percent|floatformat:"-2" }}%{% else %}Tạm ngừng{% endif %}</dd></div>
+        </dl>
+        {% if member.benefits %}<p class="account-profile-benefits">{{ member.benefits }}</p>{% endif %}
+        {% if member.next_tier %}
+          <label for="account-tier-progress">Tiến độ đến {{ member.next_tier }}</label>
+          <progress id="account-tier-progress" max="100" value="{{ member.progress|unlocalize }}"></progress>
+          <p>Cần thêm {{ member.remaining|money }} chi tiêu đủ điều kiện.</p>
+        {% else %}<p>Đã đạt hạng thành viên cao nhất.</p>{% endif %}
+        {% endif %}
+      </section>
+      <nav class="account-profile-editor account-profile-nav" aria-label="Quản lý tài khoản">
+        <a href="#account-overview">Tổng quan tài khoản</a>
+        <a href="#account-contact">Thông tin cá nhân</a>
+        <a href="{% url 'customer_booking' %}?view=mine">Lịch sử đặt bàn</a>
+        <a href="{% url 'purchase_history' %}">Lịch sử đơn hàng</a>
+        <a href="{% url 'customer_invoices' %}">Hóa đơn</a>
+        {% if member %}<a href="{% url 'loyalty_customer' %}">Hạng thành viên và ưu đãi</a>{% endif %}
+        <a href="{% url 'account_password_change' %}">Đổi mật khẩu</a>
+        <form action="{% url 'logout' %}" method="post">{% csrf_token %}<button type="submit">Đăng xuất</button></form>
+      </nav>
+    </div>
+    <section class="account-profile-editor" id="account-contact" aria-labelledby="account-contact-title">
+      <h2 id="account-contact-title">Thông tin cá nhân</h2>
+      <dl class="account-profile-current">
+        <div><dt>Họ và tên</dt><dd>{{ user.get_full_name|default:"Chưa cung cấp" }}</dd></div>
+        <div><dt>Email</dt><dd>{{ user.email|default:"Chưa cung cấp" }}</dd></div>
+      </dl>
+      <h3>Cập nhật thông tin liên hệ</h3>
+      <form method="post">
+        {% csrf_token %}
+        {{ profile_form.non_field_errors }}
+        <div class="account-profile-fields">
+          {% for field in profile_form %}
+            <div class="account-profile-field{% if field.name == 'email' %} account-profile-field-wide{% endif %}">
+              {{ field.label_tag }}{{ field }}{{ field.errors }}
+            </div>
+          {% endfor %}
+        </div>
+        <button class="button" type="submit">Lưu thông tin cá nhân</button>
+      </form>
+      <h3>Món thường gọi</h3>
+      <ul>{% for name, count in favorite_dishes %}<li>{{ name }} · {{ count }} phần</li>{% empty %}<li>Chưa có lịch sử mua đủ điều kiện.</li>{% endfor %}</ul>
+      {% if recent_dishes %}<details><summary>Món từng gọi gần đây</summary><ul>{% for line in recent_dishes %}<li>{{ line.item_name }} × {{ line.quantity }} · {{ line.order.invoice.paid_at|date:"d/m/Y" }}</li>{% endfor %}</ul></details>{% endif %}
+    </section>
+  </div>
+</section>
+{% endblock %}

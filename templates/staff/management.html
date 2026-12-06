@@ -1,1 +1,2 @@
-{% extends 'staff/base.html' %}{% block content %}{% block admin_content %}{% endblock %}{% endblock %}
+{% extends 'staff/base.html' %}
+{% block breadcrumb %}{% if request.resolver_match.url_name == 'admin_orders' or request.resolver_match.url_name == 'admin_order_detail' %}Đơn hàng{% elif request.resolver_match.url_name == 'admin_kitchen' %}Bếp{% elif request.resolver_match.url_name == 'admin_menu_list' %}Thực đơn{% elif request.resolver_match.url_name == 'admin_invoices' %}Thanh toán{% else %}Vận hành{% endif %}{% endblock %}{% block content %}{% block admin_content %}{% endblock %}{% endblock %}

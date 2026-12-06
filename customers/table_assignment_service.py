@@ -26,7 +26,11 @@ def active_assignments(at=None):
         work_schedule__status='APPROVED',work_schedule__shift__is_active=True,
         work_schedule__start_at__lte=at,work_schedule__end_at__gt=at,
         work_schedule__employee__is_active=True,work_schedule__employee__user__is_active=True,
-        work_schedule__employee__employment_status='ACTIVE').filter(Q(revoked_at__isnull=True)|Q(revoked_at__gt=at))
+        work_schedule__employee__employment_status='ACTIVE', booking__isnull=True).filter(
+            Q(order__isnull=True)|Q(order__status__in=['PENDING','CONFIRMED','PREPARING'], order__table_id=F('table_id'),
+                work_schedule__attendance__check_in_time__lte=at, work_schedule__attendance__check_out_time__isnull=True,
+                work_schedule__attendance__status__in=['PRESENT','LATE']),
+            Q(revoked_at__isnull=True)|Q(revoked_at__gt=at))
 
 
 def staff_table_ids(user):
@@ -50,7 +54,7 @@ def assign_table(*,actor,table_id,schedule_id,start_at=None,end_at=None,replace=
     if any(timezone.is_naive(v) for v in (start_at,end_at)) or not schedule.start_at<=start_at<end_at<=schedule.end_at or end_at<=now:
         raise ValidationError('Khoảng phân công phải nằm trong ca hợp lệ, chưa kết thúc.')
     if start_at < now-timezone.timedelta(seconds=2):raise ValidationError('Không phân công hồi tố.')
-    overlaps=list(TableServiceAssignment.objects.select_for_update(of=('self',)).filter(table=table,
+    overlaps=list(TableServiceAssignment.objects.select_for_update(of=('self',)).filter(table=table, order__isnull=True, booking__isnull=True,
         work_schedule__status='APPROVED',work_schedule__shift__is_active=True,work_schedule__employee__in=operational_employees(),
         start_at__lt=end_at,end_at__gt=start_at).filter(Q(revoked_at__isnull=True)|Q(revoked_at__gt=start_at)).filter(Q(revoked_at__isnull=True)|Q(revoked_at__gt=F('start_at'))))
     if len(overlaps)==1 and overlaps[0].work_schedule_id==schedule.pk and overlaps[0].start_at<=start_at and overlaps[0].end_at>=end_at and (overlaps[0].revoked_at is None or overlaps[0].revoked_at>=end_at):

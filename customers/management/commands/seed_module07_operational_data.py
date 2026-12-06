@@ -17,7 +17,7 @@ from customers.module07_forms import ScheduleForm,AttendanceForm
 from customers.personnel_service import save_schedule,schedule_state,save_attendance,calculate_payroll
 from customers.commerce_service import write_review
 from customers.chat_service import create_conversation
-from customers.operational_seed_data import ALL_RECIPES,MARKER,POSITIONS,SALARIES,TOPPINGS,COMBOS,VOUCHERS,BOTTLED_MENU_IDS
+from customers.operational_seed_data import ALL_RECIPES,MARKER,POSITIONS,SALARIES,TOPPINGS,COMBOS,BOTTLED_MENU_IDS
 
 MODELS=(RestaurantInfo,Position,Employee,Shift,WorkSchedule,Attendance,PayrollPeriod,Payroll,Topping,Combo,ComboItem,Promotion,Review,Ingredient,RecipeIngredient)
 
@@ -120,7 +120,7 @@ class Command(BaseCommand):
             except ValidationError as exc:self.skipped.append(f'Payroll Employee #{employee.pk}: '+' '.join(exc.messages))
         self.commerce(today)
         reviews_created=0;review_candidates=0
-        for order in Order.objects.filter(status='COMPLETED',customer__is_active=True).select_related('customer').order_by('pk'):
+        for order in Order.objects.filter(status='COMPLETED',invoice__status='PAID',customer__is_active=True).select_related('customer').order_by('pk'):
             if get_role(order.customer)!='CUSTOMER':continue
             for menu_id in order.items.exclude(kitchen_status='CANCELLED').values_list('menu_item_id',flat=True).distinct().order_by('menu_item_id')[:2]:
                 if review_candidates>=2:break
@@ -128,14 +128,14 @@ class Command(BaseCommand):
                 if Review.objects.filter(order=order,menu_item_id=menu_id).exists():continue
                 write_review(actor=order.customer,order_id=order.pk,menu_item_id=menu_id,rating=5,comment='Đánh giá DEMO: món trình bày đẹp, khẩu vị phù hợp.');reviews_created+=1
             if review_candidates>=2:break
-        if not Review.objects.exists():self.skipped.append('Review: không có Order COMPLETED thuộc Customer với món đã mua phù hợp.')
+        if not Review.objects.exists():self.skipped.append('Review: chưa có hóa đơn đã thanh toán với món phù hợp.')
         manager=next((e.user for e in employees if get_role(e.user)=='MANAGER'),None)
         staff=next((e.user for e in employees if get_role(e.user)=='STAFF'),None)
         customer=next((u for u in users if get_role(u)=='CUSTOMER'),None)
         if manager and staff:create_conversation(actor=manager,recipient_id=staff.pk)
         if customer and staff:create_conversation(actor=customer,recipient_id=staff.pk)
         have=MenuItem.objects.filter(recipe_lines__isnull=False).distinct().count()
-        return {'database':database,'counts':{m.__name__:{'before':before[m.__name__],'after':m.objects.count()} for m in MODELS},'recipe_food_count':MenuItem.objects.filter(name__in=ALL_RECIPES,recipe_lines__isnull=False).distinct().count(),'packaged_drinks_no_recipe':list(BOTTLED_MENU_IDS),'employees':list(Employee.objects.select_related('user','position').values('employee_code','user__username','position__name')),'new_accounts':self.accounts,'new_account_passwords':self.passwords,'schedule_range':[start,today],'schedules_created':len(new_schedules),'attendance_created':attendance_count,'payroll_period':period.name,'toppings':[x[0] for x in TOPPINGS],'combos':[x[0] for x in COMBOS],'vouchers':[x[0] for x in VOUCHERS],'skipped':self.skipped}
+        return {'database':database,'counts':{m.__name__:{'before':before[m.__name__],'after':m.objects.count()} for m in MODELS},'recipe_food_count':MenuItem.objects.filter(name__in=ALL_RECIPES,recipe_lines__isnull=False).distinct().count(),'packaged_drinks_no_recipe':list(BOTTLED_MENU_IDS),'employees':list(Employee.objects.select_related('user','position').values('employee_code','user__username','position__name')),'new_accounts':self.accounts,'new_account_passwords':self.passwords,'schedule_range':[start,today],'schedules_created':len(new_schedules),'attendance_created':attendance_count,'payroll_period':period.name,'toppings':[x[0] for x in TOPPINGS],'combos':[x[0] for x in COMBOS],'skipped':self.skipped}
 
     def recipes(self):
         menus=list(MenuItem.objects.select_for_update().filter(name__in=ALL_RECIPES).order_by('pk'))
@@ -164,6 +164,3 @@ class Command(BaseCommand):
             combo=save_validated(Combo(name=name,description=f'{MARKER} Giá khởi tạo ưu đãi so với tổng món lẻ; không thay đổi giá menu.',price=price,is_active=True))
             for pk,qty in parts:save_validated(ComboItem(combo=combo,menu_item=menus[pk],quantity=qty))
         now=timezone.now()
-        for code,kind,value,minimum,cap,limit in VOUCHERS:
-            if Promotion.objects.filter(code=code).exists():continue
-            save_validated(Promotion(code=code,name=f'DEMO - {code}',discount_type=kind,discount_value=Decimal(value),min_order_amount=Decimal(minimum),max_discount_amount=Decimal(cap) if cap else None,start_at=now-timedelta(days=1),end_at=now+timedelta(days=90),usage_limit=limit,is_active=True))

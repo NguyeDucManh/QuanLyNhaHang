@@ -4,7 +4,7 @@ from channels.db import database_sync_to_async
 from django.contrib.auth import get_user
 from django.contrib.sessions.backends.db import SessionStore
 from .models import Order, Invoice
-from .rbac import has_capability
+from .rbac import has_capability, scope_service_orders
 from .realtime import KITCHEN_GROUP, order_group, PAYMENTS_GROUP, invoice_group, INVENTORY_GROUP
 
 
@@ -17,26 +17,18 @@ class ManagementUpdatesConsumer(AsyncJsonWebsocketConsumer):
         if not key:
             return False
         user=get_user(SimpleNamespace(session=SessionStore(session_key=key)))
-        if not has_capability(user,'customers.view_order') or not has_capability(user,'customers.view_orderitem'):
+        if not has_capability(user,'customers.view_order'):
             return False
-        from .service_scope import orders,management
-        return (management(user) or orders(user).exists()) if self.stream=='kitchen' else orders(user).filter(pk=self.order_id).exists()
-
-    @database_sync_to_async
-    def event_allowed(self,payload):
-        key=self.scope.get('session').session_key if self.scope.get('session') is not None else None
-        user=get_user(SimpleNamespace(session=SessionStore(session_key=key))) if key else None
-        if user is None:return False
-        from .service_scope import orders,invoices,management
-        if management(user):return True
-        if getattr(self,'stream',None)=='kitchen':return payload.get('order_id') is not None and orders(user).filter(pk=payload['order_id']).exists()
-        if getattr(self,'stream',None)=='payments':return payload.get('invoice_id') is not None and invoices(user).filter(pk=payload['invoice_id']).exists()
-        return True
+        if self.stream == 'orders':
+            return True
+        if not has_capability(user,'customers.view_orderitem'):
+            return False
+        return self.stream=='kitchen' or scope_service_orders(Order.objects.filter(pk=self.order_id),user).exists()
 
     async def connect(self):
         self.stream=self.scope['url_route']['kwargs']['stream']
         self.order_id=self.scope['url_route']['kwargs'].get('order_id')
-        self.group=INVENTORY_GROUP if self.stream=='inventory' else KITCHEN_GROUP if self.stream=='kitchen' else order_group(self.order_id)
+        self.group=INVENTORY_GROUP if self.stream=='inventory' else KITCHEN_GROUP if self.stream in ('kitchen','orders') else order_group(self.order_id)
         if not await self.authorized():
             await self.close(code=4403)
             return
@@ -59,8 +51,12 @@ class ManagementUpdatesConsumer(AsyncJsonWebsocketConsumer):
         if not await self.authorized():
             await self.close(code=4403)
             return
-        if not await self.event_allowed(event['payload']):return
         await self.send_json(event['payload'])
+
+
+class OrdersUpdatesConsumer(ManagementUpdatesConsumer):
+    async def realtime_changed(self, event):
+        await super().realtime_changed({'payload': {'type': 'orders.updated'}})
 
 
 class InventoryUpdatesConsumer(ManagementUpdatesConsumer):
@@ -70,6 +66,42 @@ class InventoryUpdatesConsumer(ManagementUpdatesConsumer):
         if not key: return False
         user=get_user(SimpleNamespace(session=SessionStore(session_key=key)))
         return any(has_capability(user,'customers.'+p) for p in ('view_ingredient','view_stockmovement','view_purchaseorder'))
+
+
+class ControlCenterUpdatesConsumer(AsyncJsonWebsocketConsumer):
+    """Reuse invalidation groups; never relay their financial/order payloads."""
+    @database_sync_to_async
+    def allowed(self):
+        from .control_center import capabilities
+        from .rbac import get_role
+        key=self.scope.get('session').session_key if self.scope.get('session') is not None else None
+        if not key:return None
+        user=get_user(SimpleNamespace(session=SessionStore(session_key=key)))
+        if get_role(user) not in ('ADMIN','MANAGER'):return None
+        return capabilities(user)
+
+    async def connect(self):
+        self.access=await self.allowed()
+        if not self.access:
+            await self.close(code=4403);return
+        self.subscriptions=[]
+        if self.access['orders'] or self.access['bookings'] or self.access['tables']:self.subscriptions.append(KITCHEN_GROUP)
+        if self.access['finance'] or self.access['deposits']:self.subscriptions.append(PAYMENTS_GROUP)
+        if self.access['inventory']:self.subscriptions.append(INVENTORY_GROUP)
+        for group in self.subscriptions:await self.channel_layer.group_add(group,self.channel_name)
+        if await self.allowed()!=self.access:
+            await self.close(code=4403);return
+        await self.accept()
+
+    async def disconnect(self,code):
+        for group in getattr(self,'subscriptions',[]):await self.channel_layer.group_discard(group,self.channel_name)
+
+    async def receive(self,text_data=None,bytes_data=None):await self.close(code=4400)
+
+    async def realtime_changed(self,event):
+        if await self.allowed()!=self.access:
+            await self.close(code=4403);return
+        await self.send_json({'type':'control.updated'})
 
 
 class FinancialUpdatesConsumer(ManagementUpdatesConsumer):
@@ -83,8 +115,7 @@ class FinancialUpdatesConsumer(ManagementUpdatesConsumer):
             return user.is_authenticated and user.is_active and Invoice.objects.filter(pk=self.invoice_id,order__customer=user).exists()
         if not has_capability(user,'customers.view_invoice') or not has_capability(user,'customers.view_payment'):
             return False
-        from .service_scope import invoices,management
-        return (management(user) or invoices(user).exists()) if self.stream=='payments' else invoices(user).filter(pk=self.invoice_id).exists()
+        return self.stream=='payments' or Invoice.objects.filter(pk=self.invoice_id).exists()
 
     async def connect(self):
         self.stream=self.scope['url_route']['kwargs']['stream']

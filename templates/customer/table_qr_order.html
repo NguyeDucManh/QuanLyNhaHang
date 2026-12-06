@@ -1,0 +1,39 @@
+{% extends 'customer/base.html' %}{% load money static %}
+{% block title %}Đơn tại bàn {{ order.table.code }} | Smart Restaurant{% endblock %}
+{% block content %}
+<section class="container section">
+  <article class="form-card qr-tracking" data-service-queue data-service-socket="/ws/customer/table-service/" aria-live="polite">
+    <h1>Đơn tại bàn {{ order.table.code }}</h1>
+    <p>{{ order.get_status_display }}</p>
+    <p class="qr-order-reference">{{ order.order_number }}</p>
+    {% include 'customer/table_service_assignee.html' %}
+    <h2 id="ordered-items">Các món đã gọi</h2>
+    <p class="qr-progress-stages">Đã tiếp nhận → Chờ bếp → Đang chế biến → Món sẵn sàng → Đã phục vụ</p>
+    <ol class="qr-item-progress">{% for item in order.items.all %}
+      <li><strong>{{ item.item_name }} × {{ item.quantity }}</strong>
+        <p>{% if item.extras.served_at or item.kitchen_status == 'READY' and order.status == 'COMPLETED' %}Đã phục vụ
+           {% elif item.kitchen_status == 'READY' %}Món sẵn sàng
+           {% elif item.kitchen_status == 'QUEUED' %}Chờ bếp chế biến
+           {% elif item.kitchen_status == 'PREPARING' %}Đang chế biến
+           {% else %}{{ item.get_kitchen_status_display }}{% endif %}</p>
+        {% if item.kitchen_status != 'CANCELLED' %}
+          <progress aria-label="Tiến độ món {{ item.item_name }}" max="5"
+            value="{% if item.kitchen_status == 'READY' %}{% if item.extras.served_at or order.status == 'COMPLETED' %}5{% else %}4{% endif %}{% elif item.kitchen_status == 'PREPARING' %}3{% elif item.kitchen_status == 'QUEUED' %}2{% else %}1{% endif %}"></progress>
+        {% endif %}
+      </li>
+    {% endfor %}</ol>
+    <p><strong>Tổng tiền {{ order.total_amount|money }}</strong></p>
+    {% if order.invoice %}<a class="button" href="{% url 'customer_invoice_detail' order.invoice.pk %}">Xem hóa đơn và thanh toán</a>
+    {% else %}<p>Nhà hàng sẽ lập hóa đơn khi phục vụ xong.</p>{% endif %}
+    {% if can_add %}
+      <a class="button button-secondary" href="{% url 'customer_menu' %}">Tiếp tục gọi món</a>
+      {% if service_dispatch_enabled %}<form method="post" action="{% url 'table_qr_support' order.pk %}" class="qr-receipt-actions">
+        {% csrf_token %}
+        <button class="button button-secondary" type="submit" name="kind" value="help">Gọi nhân viên hỗ trợ</button>
+        {% if not order.invoice %}<button class="button button-secondary" type="submit" name="kind" value="payment">Yêu cầu thanh toán</button>{% endif %}
+      </form>{% endif %}
+    {% endif %}
+  </article>
+</section>
+<script defer src="{% static 'ui/qr-service.js' %}"></script>
+{% endblock %}

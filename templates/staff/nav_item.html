@@ -1,0 +1,5 @@
+<a href="{{ item.url }}" {% if item.current or request.get_full_path == item.url %}aria-current="page"{% endif %}>
+  <svg class="staff-icon" aria-hidden="true"><use href="#s-{{ item.icon }}"/></svg>
+  {{ item.title }}
+  {% if item.icon == 'chat' and portal_unread %}<b class="staff-count">{{ portal_unread }}</b>{% endif %}
+</a>

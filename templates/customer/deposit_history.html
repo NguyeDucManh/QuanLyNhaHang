@@ -1,0 +1,14 @@
+{% extends 'customer/base.html' %}{% load money %}
+{% block title %}Lịch sử tiền cọc | Smart Restaurant{% endblock %}
+{% block content %}
+<section class="container section">
+  <article class="form-card">
+    <h1>Giao dịch cọc của đặt bàn #{{ booking.pk }}</h1>
+    <p>{{ booking.date|date:'d/m/Y' }} · {{ booking.time|time:'H:i' }} · Bàn {{ booking.table.code }}</p>
+    <p>Đặt bàn: {{ booking.get_status_display }} · Tiền cọc: {{ deposit.get_status_display }}</p>
+    <p>Số tiền theo giao dịch: <strong>{{ deposit.amount|money }}</strong></p>
+    {% if deposit.reconciliation_required %}<p>Vui lòng liên hệ nhân viên để đối soát khoản cọc này.</p>{% endif %}
+    <a class="button" href="{% url 'customer_booking' %}?view=mine">Đặt bàn của tôi</a>
+  </article>
+</section>
+{% endblock %}

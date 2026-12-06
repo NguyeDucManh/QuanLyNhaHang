@@ -1,11 +1,9 @@
-from .membership_service import discount_context,enabled as membership_enabled
-from . import service_scope as service_scope
 """Existing Admin shell, real ORM lists and forms, explicit permission on every mutation."""
 from django.contrib import messages
 from django.core.exceptions import ValidationError,PermissionDenied
 from django.core.paginator import Paginator
 from django.db import IntegrityError,transaction
-from django.db.models import Q,F,Count
+from django.db.models import Q,F,Count,Max
 from django.shortcuts import render,redirect,get_object_or_404
 from django.urls import reverse
 from django.views.decorators.http import require_POST
@@ -29,10 +27,17 @@ def action(request,codename,label,url,*,post=False,data=None):
 
 
 def list_page(request,*,page,title,headers,queryset,cells,actions=None,tools=None,description='',filters=None,extra_context=None):
-    pagination=Paginator(queryset,30).get_page(request.GET.get('page'))
-    rows=[{'cells':cells(obj),'actions':[a for a in (actions(obj) if actions else []) if a]} for obj in pagination]
-    return render(request,'admin/business/list.html',dict(admin_page=page,title=title,headers=headers,rows=rows,
+    page_size = {'15': 15, '30': 30, '60': 60}.get(request.GET.get('size'), 30) if page == 'orders' else 30
+    pagination=Paginator(queryset,page_size).get_page(request.GET.get('page'))
+    rows=[{'cells':cells(obj),'actions':[a for a in (actions(obj) if actions else []) if a],
+           'order_reference': obj.order_number if page == 'orders' else None} for obj in pagination]
+    template = 'admin/business/_list_table.html' if page == 'orders' and request.headers.get('X-Realtime-Partial') == '1' else 'admin/business/list.html'
+    response = render(request,template,dict(admin_page=page,title=title,headers=headers,rows=rows,
         pagination=pagination,query=request.GET.get('q',''),tools=[t for t in (tools or []) if t],description=description,filters=filters,**(extra_context or {})))
+    if page == 'orders':
+        response['Cache-Control'] = 'no-store'
+        response['Vary'] = 'Cookie, X-Realtime-Partial'
+    return response
 
 
 @transaction.atomic
@@ -138,24 +143,81 @@ def recipe_delete(request,pk):
 
 @capability_required('customers.view_order')
 def orders(request):
+    from .rbac import scope_service_orders
+    from .table_assignment_service import can_assign
+    from .service_dispatch import live_assignments
+    from django.utils.dateparse import parse_date
+    from django.utils import timezone
     query=request.GET.get('q','').strip()
-    search=Q(order_number__icontains=query)|Q(table__code__icontains=query)
-    if allowed(request,'view_booking'):search|=Q(customer__username__icontains=query)|Q(customer__first_name__icontains=query)|Q(booking__name__icontains=query)
-    queryset=service_scope.orders(request.user).select_related('customer','table','booking').annotate(item_count=Count('items')).filter(search).order_by('-created_at','-pk')
+    search = Q(order_number__icontains=query)|Q(customer__username__icontains=query)|Q(customer__first_name__icontains=query)|Q(booking__name__icontains=query)|Q(table__code__icontains=query)
+    short_id = query.rsplit('-', 1)[-1]
+    if short_id.isascii() and short_id.isdecimal() and len(short_id) <= 18:
+        search |= Q(pk=int(short_id))
+    queryset=Order.objects.select_related('customer','table','booking').annotate(
+        last_qr_call=Max('table_qr_submissions__created_at')).filter(search).order_by('-created_at','-pk')
+    queryset = scope_service_orders(queryset, request.user)
+    assignments = live_assignments()
+    assignment_filter = request.GET.get('assigned', '')
+    if assignment_filter == 'mine':
+        queryset = queryset.filter(pk__in=assignments.filter(work_schedule__employee__user=request.user).values('order_id'))
+    elif assignment_filter == 'unassigned':
+        queryset = queryset.filter(table__isnull=False, status__in=ACTIVE_ORDER_STATUSES).exclude(pk__in=assignments.values('order_id'))
+    elif assignment_filter.isdecimal() and can_assign(request.user):
+        queryset = queryset.filter(pk__in=assignments.filter(work_schedule__employee_id=assignment_filter).values('order_id'))
+    table = request.GET.get('table', '').strip()
+    if table:
+        queryset = queryset.filter(table__code__iexact=table)
+    employees = assignments.order_by('work_schedule__employee__full_name').values_list(
+        'work_schedule__employee_id', 'work_schedule__employee__full_name').distinct() if can_assign(request.user) else []
+    today = queryset.filter(created_at__date=timezone.localdate())
+    kpis = [('Tổng đơn', queryset.count()), ('Đơn hôm nay', today.count()),
+            ('Đã xác nhận', today.filter(status='CONFIRMED').count()),
+            ('Đang chế biến', today.filter(status='PREPARING').count()),
+            ('Đã hoàn tất', today.filter(status='COMPLETED').count()),
+            ('Đã hủy', today.filter(status='CANCELLED').count())]
+    if allowed(request, 'view_invoice'):
+        kpis.append(('Chờ thanh toán', queryset.filter(invoice__status='UNPAID').count()))
+        billing = request.GET.get('billing')
+        if billing in Invoice.Status.values:
+            queryset = queryset.filter(invoice__status=billing)
+    try:
+        day = parse_date(request.GET.get('day', ''))
+    except ValueError:
+        day = None
+    if day:
+        queryset = queryset.filter(created_at__date=day)
+    for field, lookup in (('start', 'created_at__date__gte'), ('end', 'created_at__date__lte')):
+        try:
+            boundary = parse_date(request.GET.get(field, ''))
+        except ValueError:
+            boundary = None
+        if boundary:
+            queryset = queryset.filter(**{lookup: boundary})
+    source = request.GET.get('source')
+    if source == 'booking':
+        queryset = queryset.filter(booking__isnull=False)
+    elif source == 'qr':
+        queryset = queryset.filter(last_qr_call__isnull=False)
+    elif source == 'direct':
+        queryset = queryset.filter(booking__isnull=True,last_qr_call__isnull=True)
     status=request.GET.get('status','')
     if status in Order.Status.values:
         queryset=queryset.filter(status=status)
-    return list_page(request,page='orders',title='Đơn hàng',headers=['Mã đơn','Khách','Bàn','Booking','Số loại món','Tổng tiền','Trạng thái','Ngày'],queryset=queryset,
-        cells=lambda x:[x.order_number,(x.booking.name if x.booking else x.customer.username if x.customer else 'Khách vãng lai') if allowed(request,'view_booking') else 'Ẩn theo quyền',x.table.code if x.table else '—',f'#{x.booking_id}' if x.booking_id else '—',x.item_count,money(x.total_amount),x.get_status_display(),x.created_at],
+    show_items = allowed(request, 'view_orderitem')
+    if show_items:
+        queryset = queryset.prefetch_related('items')
+    return list_page(request,page='orders',title='Đơn hàng',headers=['Mã đơn','Khách','Bàn','Booking','Nguồn','Món','Tổng tiền','Trạng thái','Thời gian'],queryset=queryset,
+        cells=lambda x:[x.display_number,x.booking.name if x.booking else x.customer.username if x.customer else 'Khách vãng lai',
+                        x.table.code if x.table else '—',f'#{x.booking_id}' if x.booking_id else '—',
+                        'Booking · QR' if x.booking_id and x.last_qr_call else 'Booking' if x.booking_id else 'QR tại bàn' if x.last_qr_call else 'Trực tiếp',
+                        f'{sum(item.quantity for item in x.items.all())} phần' if show_items else '—',
+                        money(x.total_amount),x.get_status_display(),x.last_qr_call or x.created_at],
         actions=lambda x:[action(request,'view_order','Chi tiết',reverse('admin_order_detail',args=[x.pk]))],
-        tools=[action(request,'add_order','Mở đơn từ Booking',reverse('admin_order_bookings')),action(request,'add_order','Tạo đơn trực tiếp',reverse('admin_order_add'))],filters={'name':'status','choices':Order.Status.choices,'selected':status})
+        tools=[action(request,'add_order','Yêu cầu phục vụ QR',reverse('table_service_queue')),action(request,'add_order','Mở đơn từ Booking',reverse('admin_order_bookings')),action(request,'add_order','Tạo đơn trực tiếp',reverse('admin_order_add'))],filters={'name':'status','choices':Order.Status.choices,'selected':status},extra_context={'order_kpis':kpis, 'order_employees':employees})
 
 
 def entry_form(request,*,form_class,lines_class,title,page,submit,destination):
     form=form_class(request.POST if request.method=='POST' else None)
-    if form_class==OrderForm:
-        form.fields['table'].queryset=service_scope.tables(request.user)
-        if not allowed(request,'view_booking'):form.fields['customer'].queryset=form.fields['customer'].queryset.none()
     lines=lines_class(request.POST if request.method=='POST' else None,prefix='items')
     if request.method=='POST':
         valid=form.is_valid()
@@ -175,13 +237,18 @@ def entry_form(request,*,form_class,lines_class,title,page,submit,destination):
 
 @capability_required('customers.add_order')
 def order_add(request):
-    return entry_form(request,form_class=OrderForm,lines_class=OrderLines,title='Tạo đơn hàng',page='orders',
+    from .business_forms import QRSessionLines
+    lines = QRSessionLines if request.POST.get('open_qr_session') else OrderLines
+    return entry_form(request,form_class=OrderForm,lines_class=lines,title='Tạo đơn hàng',page='orders',
         submit=lambda data,items:create_order(actor=request.user,items=items,**data),destination=lambda x:reverse('admin_order_detail',args=[x.pk]))
 
 
 @capability_required('customers.view_order')
 def order_detail(request,pk):
-    order=get_object_or_404(service_scope.orders(request.user).select_related('customer','table__area','booking','created_by'),pk=pk)
+    from .models import AuditLog
+    from .service_dispatch import current_assignee
+    from .rbac import get_role, scope_service_orders
+    order=get_object_or_404(scope_service_orders(Order.objects.select_related('customer','table__area','booking','created_by'),request.user),pk=pk)
     active=order.status in ACTIVE_ORDER_STATUSES and allowed(request,'change_order')
     items=list(order.items.order_by('created_at','pk'))
     can_edit=active and allowed(request,'change_orderitem')
@@ -196,14 +263,26 @@ def order_detail(request,pk):
         transitions=[state for state in transitions if state!='CANCELLED']
     if not allowed(request,'change_orderitem'):
         transitions=[state for state in transitions if state not in ('CONFIRMED','CANCELLED')]
+    qr_completion = 'COMPLETED' in transitions and order.table_qr_submissions.exists()
     template='admin/business/_order_content.html' if request.headers.get('X-Realtime-Partial')=='1' else 'admin/business/order.html'
-    response=render(request,template,dict(admin_page='orders',order=order,membership_discount=discount_context(order),items=items if allowed(request,'view_orderitem') else [],
+    assignee = current_assignee(order)
+    from .models import Topping
+    catalog = MenuItem.objects.filter(is_available=True, category__is_active=True, price__isnull=False).select_related('category')
+    response=render(request,template,dict(admin_page='orders',order=order,service_assignee=assignee,
+        can_mark_served=active and (get_role(request.user) in ('MANAGER','ADMIN') or (assignee and assignee.user_id == request.user.pk)),
+        order_source='Booking' if order.booking_id else 'QR tại bàn' if order.table_qr_submissions.exists() else 'Trực tiếp',
+        order_catalog=catalog if active and allowed(request,'add_orderitem') else [],
+        order_toppings=Topping.objects.filter(is_available=True).prefetch_related('menu_items') if active and allowed(request,'add_orderitem') else [],
+        items=items if allowed(request,'view_orderitem') else [],
         can_view_items=allowed(request,'view_orderitem'),item_form=OrderLineForm(),can_add_item=active and allowed(request,'add_orderitem'),can_edit_item=can_edit,
-        combos=Combo.objects.filter(is_active=True),can_release_table=allowed(request,'change_order'),can_override_release=service_scope.management(request.user),
-        release_ready=order.status=='COMPLETED' and Invoice.objects.filter(order=order,status='PAID').exists(),
+        combos=Combo.objects.filter(is_active=True),
         can_send=can_edit and order.status in ('CONFIRMED','PREPARING') and any(item.kitchen_status=='DRAFT' for item in items),
         can_view_kitchen=allowed(request,'view_order') and allowed(request,'view_orderitem'),
-        transitions=[(status,TRANSITION_LABELS[status]) for status in transitions],can_invoice=allowed(request,'add_invoice') and order.status=='COMPLETED'))
+        transitions=[(status,'Xác nhận đã phục vụ' if status == 'COMPLETED' and qr_completion else TRANSITION_LABELS[status])
+                     for status in transitions],can_invoice=allowed(request,'add_invoice') and order.status=='COMPLETED',
+        cashier_requested=AuditLog.objects.filter(action='CASHIER_REQUESTED', entity_type='Order', entity_id=str(order.pk)).exists(),
+        can_request_cashier=allowed(request,'change_order') and not allowed(request,'change_payment')
+        and order.status in ('CONFIRMED','PREPARING','COMPLETED') and getattr(getattr(order,'invoice',None),'status',None) not in ('PAID','CANCELLED')))
     response['Cache-Control']='no-store'
     response['Vary']='Cookie, X-Realtime-Partial'
     return response
@@ -212,29 +291,79 @@ def order_detail(request,pk):
 @capability_required('customers.view_order')
 @capability_required('customers.view_orderitem')
 def kitchen_queue(request):
-    queryset=OrderItem.objects.select_related('order__table__area').filter(kitchen_status__in=['QUEUED','PREPARING'],order__status__in=['CONFIRMED','PREPARING'])
+    from .rbac import can_change_kitchen, scope_service_orders
+    from django.conf import settings
+    from django.utils.dateparse import parse_date
+    from .service_dispatch import enabled, live_assignments
+    visible_orders = scope_service_orders(Order.objects.filter(status__in=['CONFIRMED','PREPARING']), request.user)
+    kitchen_items = OrderItem.objects.select_related('order__table__area').filter(order__in=visible_orders)
+    table_code = request.GET.get('table', '').strip()
+    if table_code:
+        kitchen_items = kitchen_items.filter(order__table__code__icontains=table_code)
+    kitchen_day = request.GET.get('day', '')
+    try:
+        day = parse_date(kitchen_day)
+    except ValueError:
+        day = None
+    if day:
+        kitchen_items = kitchen_items.filter(queued_at__date=day)
+    queryset=kitchen_items.filter(kitchen_status__in=['QUEUED','PREPARING'])
     status=request.GET.get('status','')
     if status in ('QUEUED','PREPARING'):
         queryset=queryset.filter(kitchen_status=status)
+    elif status == 'READY':
+        queryset=queryset.none()
     from .rbac import get_role
     staff=get_role(request.user)=='STAFF'
     pagination=Paginator(queryset.order_by('queued_at','pk'),30).get_page(request.GET.get('page'))
     template='admin/business/_kitchen_content.html' if request.headers.get('X-Realtime-Partial')=='1' else 'admin/business/kitchen.html'
-    if staff and request.headers.get('X-Realtime-Partial')=='1':template='staff/kitchen_board.html'
+    if (staff or settings.KITCHEN_AUTO_COMPLETE or status == 'READY') and request.headers.get('X-Realtime-Partial')=='1':
+        template='staff/kitchen_board.html'
     rows=list(pagination)
-    ready=list(OrderItem.objects.select_related('order__table__area').filter(kitchen_status='READY',order__status__in=['CONFIRMED','PREPARING']).order_by('-ready_at','-pk')[:30]) if staff else []
-    response=render(request,template,dict(admin_page='kitchen',pagination=pagination,status=status,kitchen_columns=[{'code':code,'label':label,'items':ready if code=='READY' else [item for item in rows if item.kitchen_status==code]} for code,label in [('QUEUED','Chờ làm'),('PREPARING','Đang làm'),('READY','Sẵn sàng')]],
-        can_change=allowed(request,'change_order') and allowed(request,'change_orderitem')))
+    ready=list(kitchen_items.filter(kitchen_status='READY').order_by('-ready_at','-pk')[:30]) if status in ('', 'READY') else []
+    if enabled():
+        employees = dict(live_assignments().filter(order_id__in={item.order_id for item in rows + ready})
+                         .values_list('order_id', 'work_schedule__employee__full_name'))
+        for item in rows + ready:
+            item.dispatch_employee = employees.get(item.order_id)
+    totals = dict(kitchen_items.values_list('kitchen_status').annotate(total=Count('pk')))
+    served = kitchen_items.filter(kitchen_status='READY', extras__has_key='served_at').count()
+    response=render(request,template,dict(admin_page='kitchen',pagination=pagination,status=status,
+        kitchen_auto=settings.KITCHEN_AUTO_COMPLETE, kitchen_seconds=settings.KITCHEN_AUTO_COMPLETE_SECONDS, kitchen_day=kitchen_day,
+        kitchen_totals=totals, kitchen_ready=totals.get('READY', 0)-served, kitchen_served=served,
+        kitchen_tables=kitchen_items.filter(kitchen_status__in=['QUEUED','PREPARING','READY'],
+            order__table__isnull=False).values('order__table').distinct().count(), table_filter=table_code,
+        kitchen_columns=[{'code':code,'label':label,'items':ready if code=='READY' else [item for item in rows if item.kitchen_status==code]} for code,label in [('QUEUED','Chờ làm'),('PREPARING','Đang chế biến'),('READY','Sẵn sàng')]],
+        can_change=can_change_kitchen(request.user)))
     response['Cache-Control']='no-store'
     response['Vary']='Cookie, X-Realtime-Partial'
     return response
 
 
 @capability_required('customers.change_order')
+@require_POST
+def order_request_cashier(request, pk):
+    from .payment_service import request_cashier
+    get_object_or_404(Order, pk=pk)
+    request_order = lambda: request_cashier(pk, actor=request.user)
+    service_message(request, request_order)
+    return redirect('admin_order_detail', pk=pk)
+
+
+@capability_required('customers.change_order')
+@require_POST
+def order_item_served(request, pk, item_id):
+    from .kitchen_service import mark_served
+    get_object_or_404(OrderItem, pk=item_id, order_id=pk)
+    service_message(request, lambda: mark_served(pk, item_id, actor=request.user))
+    return redirect('admin_order_detail', pk=pk)
+
+
+@capability_required('customers.change_order')
 @capability_required('customers.change_orderitem')
 @require_POST
 def order_send_kitchen(request,pk):
-    get_object_or_404(service_scope.orders(request.user),pk=pk)
+    get_object_or_404(Order,pk=pk)
     try:
         count=send_order_to_kitchen(pk,actor=request.user)
     except ValidationError as exc:
@@ -267,7 +396,7 @@ def service_message(request,callback):
 @capability_required('customers.change_order')
 @require_POST
 def order_status(request,pk):
-    get_object_or_404(service_scope.orders(request.user),pk=pk)
+    get_object_or_404(Order,pk=pk)
     service_message(request,lambda:transition_order(pk,request.POST.get('status',''),actor=request.user))
     return redirect('admin_order_detail',pk=pk)
 
@@ -276,11 +405,11 @@ def order_status(request,pk):
 def order_bookings(request):
     from .table_assignment_service import staff_table_ids
     scoped=staff_table_ids(request.user)
-    bookings=service_scope.bookings(request.user).filter(status=Booking.Status.CONFIRMED,table__isnull=False,service_order__isnull=True)
+    bookings=Booking.objects.filter(status=Booking.Status.CONFIRMED,table__isnull=False,service_order__isnull=True)
     if scoped is not None:bookings=bookings.filter(table_id__in=scoped)
     return list_page(request,page='orders',title='Mở đơn từ Booking',headers=['Booking','Khách','Bàn','Bắt đầu','Kết thúc'],
         queryset=bookings.select_related('table').order_by('start_time','pk'),
-        cells=lambda b:[f'#{b.pk}',b.name if has_capability(request.user,'customers.view_booking') else 'Khách đặt bàn',b.table.code,b.start_time,b.end_time],
+        cells=lambda b:[f'#{b.pk}',b.name,b.table.code,b.start_time,b.end_time],
         actions=lambda b:[action(request,'add_order','Mở đơn hàng',reverse('admin_booking_open_order',args=[b.pk]),post=True)],
         description='Chỉ mở đơn khi khách đến. Món đặt trước được sao chép theo tên và giá đã lưu.')
 
@@ -289,7 +418,7 @@ def order_bookings(request):
 @capability_required('customers.add_orderitem')
 @require_POST
 def booking_open_order(request,pk):
-    get_object_or_404(service_scope.bookings(request.user),pk=pk)
+    get_object_or_404(Booking,pk=pk)
     try:
         order=open_order_from_booking(pk,actor=request.user)
     except ValidationError as exc:
@@ -305,7 +434,7 @@ def booking_open_order(request,pk):
 @capability_required('customers.add_orderitem')
 @require_POST
 def order_item_add(request,pk):
-    get_object_or_404(service_scope.orders(request.user),pk=pk)
+    get_object_or_404(Order,pk=pk)
     form=OrderLineForm(request.POST)
     if form.is_valid():
         data=form.cleaned_data
@@ -341,7 +470,7 @@ def order_item_remove(request,pk,item_id):
 @capability_required('customers.view_invoice')
 def invoices(request):
     return list_page(request,page='payments',title='Hóa đơn & Thanh toán',headers=['Số hóa đơn','Đơn','Tổng tiền','Trạng thái','Ngày xuất'],
-        queryset=service_scope.invoices(request.user).select_related('order').filter(invoice_number__icontains=request.GET.get('q','')),
+        queryset=Invoice.objects.select_related('order').filter(invoice_number__icontains=request.GET.get('q','')),
         cells=lambda x:[x.invoice_number,f'#{x.order_id}',x.total_amount,x.get_status_display(),x.issued_at],
         description='Xuất hóa đơn từ chi tiết đơn đã hoàn thành. Thanh toán tiền mặt/chuyển khoản được nhà hàng đối soát và xác nhận thủ công.',
         actions=lambda x:[action(request,'view_invoice','Chi tiết / Thanh toán',reverse('admin_invoice_detail',args=[x.pk]))])
@@ -350,7 +479,7 @@ def invoices(request):
 @capability_required('customers.add_invoice')
 @require_POST
 def invoice_issue(request,pk):
-    get_object_or_404(service_scope.orders(request.user),pk=pk)
+    get_object_or_404(Order,pk=pk)
     try:
         invoice=issue_invoice(pk,actor=request.user)
     except ValidationError as exc:
@@ -361,20 +490,25 @@ def invoice_issue(request,pk):
 
 @capability_required('customers.view_invoice')
 def invoice_detail(request,pk):
-    invoice=get_object_or_404(service_scope.invoices(request.user).select_related('order__customer','order__table'),pk=pk)
+    invoice=get_object_or_404(Invoice.objects.select_related('order__customer','order__table'),pk=pk)
+    from .rbac import require_order_scope
+    if not allowed(request,'view_payment'):
+        require_order_scope(invoice.order, request.user)
     form=PaymentForm()
     can_view_payments=allowed(request,'view_payment')
+    from .membership_service import enabled
+    can_record_refund = enabled() and invoice.status == 'PAID' and can_view_payments and allowed(request, 'record_invoice_refund')
     from .payment_views import partial
     template='admin/business/_invoice_content.html' if request.headers.get('X-Realtime-Partial')=='1' else 'admin/business/invoice.html'
-    return partial(request,template,dict(admin_page='payments',invoice=invoice,membership_discount=discount_context(invoice.order),form=form,
+    return partial(request,template,dict(admin_page='payments',invoice=invoice,form=form,
         payments=invoice.payments.select_related('confirmed_by','created_by').all() if can_view_payments else [],
-        can_record_refund=membership_enabled() and allowed(request,'record_invoice_refund') and invoice.status=='PAID',can_view_payments=can_view_payments,can_pay=allowed(request,'add_payment') and invoice.status=='UNPAID' and not invoice.payments.filter(status__in=['PENDING','SUCCEEDED']).exists(),can_confirm=allowed(request,'change_payment')))
+        can_view_payments=can_view_payments,can_record_refund=can_record_refund,can_pay=allowed(request,'add_payment') and invoice.status=='UNPAID' and not invoice.payments.filter(status__in=['PENDING','SUCCEEDED']).exists(),can_confirm=allowed(request,'change_payment')))
 
 
 @capability_required('customers.add_payment')
 @require_POST
 def payment_add(request,pk):
-    invoice=get_object_or_404(service_scope.invoices(request.user),pk=pk)
+    invoice=get_object_or_404(Invoice,pk=pk)
     form=PaymentForm(request.POST)
     if form.is_valid():
         service_message(request,lambda:create_payment(invoice_id=pk,actor=request.user,**form.cleaned_data))
@@ -386,7 +520,7 @@ def payment_add(request,pk):
 @capability_required('customers.change_payment')
 @require_POST
 def payment_confirm(request,pk):
-    payment=get_object_or_404(service_scope.payments(request.user),pk=pk)
+    payment=get_object_or_404(Payment,pk=pk)
     outcome=request.POST.get('outcome')
     if outcome not in ('success','failed','cancelled'):
         messages.error(request,'Kết quả xác nhận không hợp lệ.')

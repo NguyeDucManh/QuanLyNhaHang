@@ -5,14 +5,24 @@ from django.db import IntegrityError, transaction
 from django.shortcuts import render, redirect, get_object_or_404
 from django.http import Http404
 from django.urls import reverse
+from django.utils import timezone
 from .forms import BookingForm
 from .menu_service import session_cart, booking_cart_preview, format_money
 from .module07_cart import enrich_preview
 from .booking_workspace import booking_panel
+from .models import RestaurantTable
+from django import forms
+from django.conf import settings
+import uuid
 
 DRAFT_KEY = 'customer_booking_draft'
 DRAFT_FIELDS = {'name': 100, 'phone': 20, 'date': 10, 'time': 8,
-                'guests': 3, 'note': 2000, 'promotion_code': 40, 'preferred_area': 12, 'preferred_table': 12}
+                'guests': 3, 'note': 2000, 'preferred_area': 12, 'selected_table': 20}
+
+
+class CustomerBookingForm(BookingForm):
+    selected_table = forms.ModelChoiceField(queryset=RestaurantTable.objects.all(), widget=forms.HiddenInput,
+                                            error_messages={'required': 'Vui lòng chọn bàn trên sơ đồ.'})
 
 
 def draft_values(request):
@@ -24,9 +34,7 @@ def cart_preview(request):
     preview = booking_cart_preview(session_cart(request))
     extra = enrich_preview(request, preview['selected_food'])
     preview['food_count'] += extra['combo_parts']
-    from .membership_service import quote
-    preview['membership_quote']=quote(request.user,extra['total'])
-    preview.update(selected_food=extra['rows'], food_total=format_money(extra['total']),
+    preview.update(selected_food=extra['rows'], food_total=format_money(extra['total']), cart_subtotal=extra['total'],
                    combo_rows=extra['combo_rows'], cart_errors=preview['cart_errors'] + extra['errors'],
                    has_cart=preview['has_cart'] or bool(extra['combo_rows']))
     return preview
@@ -44,7 +52,8 @@ def payment_state(booking, user):
     order = getattr(booking, 'service_order', None)
     deposit=getattr(booking,'deposit',None)
     if deposit and not order:
-        return {'state':'deposit-paid' if deposit.status=='SUCCEEDED' else 'deposit','deposit':deposit,'booking':booking}
+        return {'state':'deposit-paid' if deposit.status=='SUCCEEDED' else 'deposit','deposit':deposit,'booking':booking,
+                'deposit_can_pay':settings.BOOKING_DEPOSIT_REQUIRED and booking.status=='PENDING_DEPOSIT' and deposit.status in ('PENDING','FAILED') and deposit.expires_at>timezone.now() and not deposit.reconciliation_required}
     if not order or order.customer_id != user.pk:
         return {'state': 'unavailable'}
     invoice = getattr(order, 'invoice', None)
@@ -66,6 +75,15 @@ def payment_state(booking, user):
 
 
 def workspace(request):
+    quick = {key: request.GET[key][:DRAFT_FIELDS[key]]
+             for key in ('date', 'time', 'guests', 'preferred_area', 'selected_table') if key in request.GET}
+    if not request.user.is_authenticated:
+        response = render(request, 'customer/booking.html', {
+            'form': CustomerBookingForm(initial={'guests': 2, **quick}), 'page': 'booking',
+            'booking_view': 'new', 'customer_booking': True, **cart_preview(request),
+        })
+        response['Cache-Control'] = 'no-store'
+        return response
     fields = draft_values(request)
     if request.method == 'POST':
         fields = {key: request.POST.get(key, '')[:limit] for key, limit in DRAFT_FIELDS.items()}
@@ -74,15 +92,15 @@ def workspace(request):
             return redirect(reverse('customer_menu') + '?from=booking')
     # Reuse this owner's last contact details as form defaults, never as a history panel.
     contact = request.user.booking_set.order_by('-pk').values('name', 'phone').first() or {}
-    quick = {key: request.GET[key][:DRAFT_FIELDS[key]] for key in ('date', 'time', 'guests') if key in request.GET}
     initial = {**contact, 'name': request.user.get_full_name() or contact.get('name', ''), 'guests': 2, **fields, **quick}
-    form = BookingForm(request.POST if request.method == 'POST' else None, initial=initial)
+    form = CustomerBookingForm(request.POST if request.method == 'POST' else None, initial=initial)
+    request_key = request.POST.get('booking_request_key') or uuid.uuid4()
     if request.method == 'POST' and form.is_valid():
         from .booking_service import create_booking
         try:
-            reservation = create_booking(user=request.user, online=True, food_cart=session_cart(request),
+            reservation = create_booking(user=request.user, online=True, online_request_key=request_key, food_cart=session_cart(request),
                 topping_cart=request.session.get('topping_cart', {}), combo_cart=request.session.get('combo_cart', {}),
-                promotion_code=request.POST.get('promotion_code', ''), **form.cleaned_data)
+                **form.cleaned_data)
         except ValidationError as exc:
             form.add_error(None, exc)
         except IntegrityError:
@@ -94,13 +112,9 @@ def workspace(request):
                 request.session.pop(DRAFT_KEY, None)
             transaction.on_commit(clear_draft_and_cart)
             request.session['booking_confirmation'] = reservation.pk
-            if reservation.status=='PENDING_DEPOSIT':
-                messages.info(request,'Đặt bàn đang chờ thanh toán tiền cọc.')
-                return redirect('booking_deposit',pk=reservation.pk)
+            if getattr(reservation, 'deposit', None):
+                return redirect('booking_deposit_success' if reservation.deposit.status == 'SUCCEEDED' else 'booking_deposit', pk=reservation.pk)
             messages.success(request, 'Đặt bàn thành công!')
-            # Preserve the existing redirect contract for integrations posting the old form.
-            if 'intent' not in request.POST:
-                return redirect('customer_booking')
             return redirect(reverse('customer_booking') + '?view=success&id=' + str(reservation.pk))
     panel = booking_panel(request, request.user.booking_set.all(), customer=True)
     view = request.GET.get('view', 'mine' if 'tab' in request.GET else 'new')
@@ -121,9 +135,9 @@ def workspace(request):
     for row in panel['workspace_rows']:
         row['payment'] = payment_state(row['booking'], request.user)
     response = render(request, 'customer/booking.html', {'form': form, 'page': 'booking',
-        'customer_booking': True, 'booking_view': view, 'draft_promotion': fields.get('promotion_code', ''),
+        'customer_booking': True, 'booking_view': view,
         'reservations': request.user.booking_set.all()[:5], 'booking_confirmation': confirmation,
-        'confirmation_payment': payment_state(confirmation, request.user) if confirmation else {},
+        'confirmation_payment': payment_state(confirmation, request.user) if confirmation else {}, 'booking_request_key': request_key,
         **panel, **cart_preview(request)})
     response['Cache-Control'] = 'no-store'
     return response

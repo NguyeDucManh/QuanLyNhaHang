@@ -1,0 +1,12 @@
+{% if qr_table %}
+  <section class="table-qr-banner" aria-label="Đặt món tại bàn">
+    <strong>Bạn đang gọi món tại bàn {{ qr_table.code }}</strong>
+    <div><a href="{% url 'customer_cart' %}">Xem giỏ món</a>
+      <form method="post" action="{% url 'table_qr_leave' %}">{% csrf_token %}<button type="submit" class="text-link">Rời chế độ đặt món tại bàn</button></form>
+    </div>
+  </section>
+{% elif table_qr_inactive %}
+  <section class="table-qr-banner"><p>QR của bàn không còn hiệu lực. Hãy quét mã mới hoặc liên hệ nhân viên.</p>
+    <form method="post" action="{% url 'table_qr_leave' %}">{% csrf_token %}<button type="submit" class="text-link">Về thực đơn chung</button></form>
+  </section>
+{% endif %}

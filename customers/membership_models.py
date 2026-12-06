@@ -7,8 +7,8 @@ from django.db import models
 
 def default_tiers():
     return [{'tier': tier, 'minimum': minimum, 'percent': rate, 'benefits': ''}
-        for tier, minimum, rate in [('MEMBER', '0', '0'), ('SILVER', '2000000', '3'),
-            ('GOLD', '5000000', '5'), ('VIP', '15000000', '5')]]
+        for tier, minimum, rate in [('MEMBER', '0', '3'), ('SILVER', '2000000', '5'),
+            ('GOLD', '5000000', '7'), ('VIP', '15000000', '12')]]
 
 
 class MembershipPolicy(models.Model):
@@ -28,14 +28,14 @@ class MembershipPolicy(models.Model):
                 raise ValueError
             minimums = [Decimal(str(row['minimum'])) for row in self.tiers]
             rates = [Decimal(str(row['percent'])) for row in self.tiers]
-            if any(not x.is_finite() for x in minimums+rates) or minimums[0] != 0 or rates[0] != 0:
+            if any(not x.is_finite() for x in minimums+rates) or minimums[0] != 0:
                 raise ValueError
             if any(a >= b for a, b in zip(minimums, minimums[1:])) or any(x>Decimal('999999999999.99') for x in minimums) or any(not 0 <= x <= 100 for x in rates):
                 raise ValueError
             if any(len(str(row.get('benefits', ''))) > 2000 for row in self.tiers):
                 raise ValueError
         except (KeyError, TypeError, ValueError, InvalidOperation):
-            raise ValidationError('Cần đủ MEMBER/SILVER/GOLD/VIP, ngưỡng tăng dần từ 0, ưu đãi 0–100%; MEMBER 0%.')
+            raise ValidationError('Cần đủ MEMBER/SILVER/GOLD/VIP, ngưỡng tăng dần từ 0 và ưu đãi trong khoảng 0–100%.')
 
 
 class MembershipDiscount(models.Model):

@@ -25,7 +25,7 @@ def discount_context(order):
 
 
 def quote(user,subtotal):
-    if not enabled() or not user.is_authenticated or get_role(user)!='CUSTOMER':
+    if not enabled() or not user.is_authenticated or not user.is_active or get_role(user)!='CUSTOMER':
         return None
     member=status(user.pk)
     return {**member,'discount':money_discount(subtotal,member['percent']),
@@ -36,17 +36,13 @@ def policy():
     row = MembershipPolicy.objects.filter(pk=1).first() if readable() else None
     if row:
         row.clean()
-    return (row.tiers, str(row.revision)) if row else (default_tiers(), 'builtin-v1')
+    return (row.tiers, str(row.revision)) if row else (default_tiers(), 'builtin-v2')
 
 
-def spend_summaries(customer_ids):
-    # Aggregate in PostgreSQL, never materialize every historical invoice in RAM.
-    from django.db.models import OuterRef,Subquery,Value,DecimalField,Case,When,F,Count,Max
-    from django.db.models.functions import Coalesce,Greatest
+def eligible_invoices():
+    from django.db.models import OuterRef,Subquery,Value,DecimalField,Case,When,F
+    from django.db.models.functions import Coalesce
     from .models import Payment
-    ids=list(customer_ids)
-    summaries={pk:{'spend':Decimal(0),'orders':0,'last_purchase':None,'refunds':Decimal(0)} for pk in ids}
-    if not ids:return summaries
     money=DecimalField(max_digits=24,decimal_places=2)
     zero=Value(Decimal(0),output_field=money)
     receipts=Payment.objects.filter(invoice_id=OuterRef('pk'),status='SUCCEEDED').values('invoice_id').annotate(total=Sum('amount')).values('total')
@@ -54,10 +50,24 @@ def spend_summaries(customer_ids):
     if readable():
         query=InvoiceRefund.objects.filter(invoice_id=OuterRef('pk')).values('invoice_id').annotate(total=Sum('amount')).values('total')
         refunded=Coalesce(Subquery(query,output_field=money),zero)
-    invoices=Invoice.objects.filter(status='PAID',order__status='COMPLETED',order__customer_id__in=ids).annotate(
+    invoices=Invoice.objects.filter(status='PAID',order__status='COMPLETED',order__customer_id__isnull=False).annotate(
         received_total=Coalesce(Subquery(receipts,output_field=money),zero),refunded_total=refunded,
-        applied_total=Case(When(booking_deposit__status='SUCCEEDED',then=F('deposit_applied_amount')),default=zero,output_field=money))
-    invoices=invoices.filter(total_amount__lte=F('received_total')+F('applied_total'))
+        applied_total=Case(When(booking_deposit__status='SUCCEEDED',booking_deposit__reconciliation_required=False,
+                               then=F('deposit_applied_amount')),default=zero,output_field=money))
+    return invoices.filter(total_amount__lte=F('received_total')+F('applied_total')).filter(
+        Q(received_total__gt=0) | Q(applied_total__gt=0))
+
+
+def spend_summaries(customer_ids):
+    from django.db.models import F, Count, Max, DecimalField
+    from django.db.models.functions import Greatest
+    ids = list(customer_ids)
+    summaries = {pk: {'spend': Decimal(0), 'orders': 0, 'last_purchase': None, 'refunds': Decimal(0)} for pk in ids}
+    if not ids:
+        return summaries
+    invoices = eligible_invoices().filter(order__customer_id__in=ids)
+    money = DecimalField(max_digits=24, decimal_places=2)
+    zero = Decimal(0)
     rows=invoices.values('order__customer_id').annotate(spend=Sum(Greatest(F('total_amount')-F('refunded_total'),zero),output_field=money),
         orders=Count('pk'),refunds=Sum('refunded_total',output_field=money),last_purchase=Max('paid_at')).order_by()
     for row in rows.iterator(chunk_size=500):
@@ -80,35 +90,23 @@ def money_discount(subtotal, rate):
     return min(subtotal, max(Decimal(0), subtotal*Decimal(rate)/100)).quantize(Decimal('.01'), rounding=ROUND_HALF_UP)
 
 
-def release_voucher(order,reason):
-    """Release one selected voucher while its locked order is still unpaid."""
-    if not order.promotion_id:
-        return
-    from .models import Promotion
-    from .business_service import save_validated
-    promo=Promotion.objects.select_for_update().get(pk=order.promotion_id)
-    if promo.used_count<=0:
-        raise ValidationError('Số lượt voucher không nhất quán; cần quản lý đối soát.')
-    promo.used_count-=1;save_validated(promo)
-    from .audit_service import record
-    record(action='VOUCHER_RELEASED',entity=order,after={'promotion_id':promo.pk,'code':promo.code,'reason':reason})
-    order.promotion=None;order.promotion_snapshot={}
-
-
-def select_discount(order, *, voucher=None):
+def select_discount(order):
     """Caller owns Order row lock. Freeze tier/rate once; recalculate amounts only."""
     if not enabled():
         return
     if order.status=='CANCELLED':
-        release_voucher(order,'Order cancelled before service completion')
         return
     if order.status not in ('PENDING','CONFIRMED','PREPARING'):
         return
-    if not order.customer_id:
+    if not order.customer_id or not order.customer.is_active or get_role(order.customer) != 'CUSTOMER':
         return
     entry = MembershipDiscount.objects.filter(order=order).first()
+    if order.promotion_id or order.promotion_snapshot or (entry and entry.selected == 'VOUCHER'):
+        return
     previous=(entry.selected,entry.amount) if entry else None
     if entry is None:
+        if order.status != 'PENDING' or Invoice.objects.filter(order_id=order.pk).exists():
+            return
         from django.contrib.auth import get_user_model
         get_user_model().objects.select_for_update().get(pk=order.customer_id)
         tiers, revision = policy()
@@ -121,13 +119,9 @@ def select_discount(order, *, voucher=None):
     if manual>order.subtotal:
         raise ValidationError('Tạm tính mới thấp hơn giảm giá thủ công đã lưu.')
     candidates = {'MEMBERSHIP': money_discount(order.subtotal, entry.snapshot['percent']), 'MANUAL': manual}
-    if voucher:
-        candidates['VOUCHER'] = voucher
     entry.selected = max(candidates, key=candidates.get)
     entry.amount = candidates[entry.selected]
     entry.full_clean();entry.save()
-    if entry.selected!='VOUCHER':
-        release_voucher(order,'A better valid membership benefit was selected')
     order.discount_amount = entry.amount
     order.total_amount = order.subtotal-entry.amount
     # Booking orders initially have subtotal=0 in the DB; persist all three
@@ -173,9 +167,7 @@ def record_refund(invoice_id, *, amount, reference, reason, actor):
     lock_id=int.from_bytes(hashlib.blake2b(('invoice-refund:'+reference.strip()).encode(),digest_size=8).digest(),'big') & ((1<<63)-1)
     with connection.cursor() as cursor:
         cursor.execute('SELECT pg_advisory_xact_lock(%s)',[lock_id])
-    from .service_scope import require_order
     invoice = Invoice.objects.select_for_update().select_related('order').get(pk=invoice_id)
-    require_order(actor, invoice.order_id)
     if invoice.order.customer_id:
         from django.contrib.auth import get_user_model
         get_user_model().objects.select_for_update().get(pk=invoice.order.customer_id)

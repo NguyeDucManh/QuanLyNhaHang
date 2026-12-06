@@ -123,11 +123,8 @@ class BookingServiceTests(BookingFixtures, TestCase):
         for data in ({'date':self.day-timedelta(days=2)}, {'guests':0}, {'guests':-1}, {'guests':3}, {'guests':21}):
             with self.subTest(data=data), self.assertRaises(ValidationError):
                 self.reserve(**data)
-        # Keep date/time from the same instant: just after midnight, pairing
-        # today's date with yesterday's 23:xx constructs a future booking.
-        past=timezone.localtime(timezone.now()-timedelta(minutes=5))
         with self.assertRaises(ValidationError):
-            self.reserve(date=past.date(), time=past.time().replace(tzinfo=None))
+            self.reserve(date=timezone.localdate(), time=timezone.localtime(timezone.now()-timedelta(minutes=5)).time().replace(tzinfo=None))
         self.assertEqual(Booking.objects.count(),0)
 
     def test_pending_overlap_and_18_20_vs_19_21(self):
@@ -188,19 +185,19 @@ class BookingServiceTests(BookingFixtures, TestCase):
         self.client.force_login(self.customer)
         other=User.objects.create_user('other-customer')
         response=self.client.post('/booking/', {'name':'Khách','phone':'0912345678','date':self.day.isoformat(),'time':'18:00','guests':2,
-             'user':other.pk,'table':self.large.pk,'status':'CANCELLED','capacity':999,'area':999,'end_time':'2099-01-01T00:00'})
-        self.assertRedirects(response,reverse('booking_deposit',args=[Booking.objects.get().pk]))
+             'user':other.pk,'selected_table':self.small.pk,'table':self.large.pk,'status':'CANCELLED','capacity':999,'area':999,'end_time':'2099-01-01T00:00'})
+        self.assertEqual(response.status_code, 302)
         booking=Booking.objects.get()
         self.assertEqual(booking.user_id,self.customer.pk)
         self.assertEqual(booking.table_id,self.small.pk)
-        self.assertEqual(booking.status,'PENDING_DEPOSIT')
+        self.assertEqual(booking.status,'CONFIRMED')
         self.assertEqual(booking.end_time-booking.start_time,timedelta(minutes=120))
 
     def test_customer_no_table_error_and_scoped_history(self):
         RestaurantTable.objects.all().delete()
         self.client.force_login(self.customer)
         response=self.client.post('/booking/', {'name':'Khách','phone':'0912345678','date':self.day.isoformat(),'time':'18:00','guests':2})
-        self.assertContains(response,NO_TABLE_MESSAGE)
+        self.assertContains(response,'Vui lòng chọn bàn trên sơ đồ.')
         self.assertEqual(Booking.objects.count(),0)
 
     def test_legacy_backfill_preserves_fields_and_can_assign_on_confirm(self):

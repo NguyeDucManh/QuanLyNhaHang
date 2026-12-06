@@ -1,12 +1,40 @@
 from functools import lru_cache
 import numpy as np
-from customers.models import MenuItem,Category,Combo,Promotion,RestaurantInfo
+from customers.models import MenuItem,Category,Combo,RestaurantInfo
 from customers.ai.artifacts import root,new_version,publish,write_json,read_json,latest,sha256
 from .answer_guard import NO_DATA
 from .reranker import rerank
 
+
+def website_policies():
+    from django.conf import settings
+    return [
+        ('BOOKING_POLICY', 'booking-window', 'Đặt bàn',
+         f'Chọn ngày, giờ trong tương lai, từ 1 đến 20 khách và một bàn còn trống trên sơ đồ. Đăng nhập và nhập tên, số điện thoại để xác nhận. Thời lượng sử dụng bàn là {settings.DEFAULT_BOOKING_DURATION_MINUTES} phút. Đặt bàn online cần cọc 200.000 ₫. Gọi món qua QR tại nhà hàng không cần cọc. Thời hạn giữ chỗ của giao dịch cọc là {settings.BOOKING_DEPOSIT_TIMEOUT_MINUTES} phút, không quá giờ đến.',
+         'customers/booking_service.py'),
+        ('BOOKING_POLICY', 'booking-cancel', 'Hủy và đặt lại bàn',
+         'Bạn có thể hủy đặt bàn của mình khi hệ thống cho phép chuyển trạng thái. Nếu đã thanh toán cọc trước đây, cần xác nhận điều kiện hủy. Nếu đặt bàn đã mở đơn, liên hệ nhân viên. Đặt lại bàn chỉ chuẩn bị bản nháp. Hãy chọn khung giờ và bàn mới trên sơ đồ.',
+         'customers/booking_service.py'),
+        ('PAYMENT_POLICY', 'payment-confirm', 'Thanh toán hóa đơn cuối',
+         'Với thanh toán hóa đơn cuối, khách có thể xem hóa đơn của mình và báo đã thanh toán. Nhân viên xác nhận thanh toán hóa đơn. Tiền cọc Stripe lịch sử có luồng xác nhận webhook riêng.',
+         'customers/payment_service.py'),
+        ('PAYMENT_POLICY', 'booking-deposit', 'Lịch sử tiền cọc đặt bàn',
+         'Đặt bàn online cần cọc 200.000 ₫. Gọi món qua QR tại nhà hàng không cần cọc. Tiền cọc chỉ được ghi nhận qua webhook Stripe có chữ ký hợp lệ. Khoản cọc hợp lệ được khấu trừ một lần trong hóa đơn cuối.',
+         'customers/deposit_service.py'),
+        ('WEBSITE_GUIDE', 'cart', 'Giỏ món',
+         'Thêm món vào giỏ từ Thực đơn. Nếu quét QR tại bàn, bạn có thể gửi món khi nhân viên đã mở đơn phục vụ đúng bàn cho tài khoản của bạn. Bạn cũng có thể chọn món trước khi đặt bàn qua sơ đồ.',
+         'customers/views.py'),
+        ('WEBSITE_GUIDE', 'support', 'Nhắn nhân viên',
+         'Mở Nhắn nhân viên để trao đổi với bộ phận hỗ trợ. Trợ lý AI và trò chuyện với nhân viên là hai chức năng riêng.',
+         'customers/module07_views.py'),
+        ('WEBSITE_GUIDE', 'order', 'Theo dõi đơn hàng',
+         'Đăng nhập và mở Lịch sử mua hàng để xem đơn của mình. Mở Hóa đơn của tôi để xem thông tin thanh toán.',
+         'customers/module07_views.py'),
+    ]
+
 @lru_cache(maxsize=1)
 def embedder():
+    from sentence_transformers import SentenceTransformer
     from pathlib import Path
     manifest=read_json(root()/'pretrained'/'manifest.json')
     if 'embedding' not in manifest: raise ValueError('Chưa tải embedding; chạy download_ai_models.')
@@ -14,10 +42,10 @@ def embedder():
     if not path.exists(): raise ValueError('Chưa tải embedding; chạy download_ai_models.')
     for name,expected in manifest['embedding']['files'].items():
         if sha256(path/name)!=expected: raise ValueError('Embedding hash mismatch: '+name)
-    from sentence_transformers import SentenceTransformer
     return SentenceTransformer(str(path),device='cpu',local_files_only=True)
 
 def documents():
+    from django.conf import settings
     docs=[]
     def add(kind,pk,title,content,updated=None,metadata=None):
         if content.strip(): docs.append({'source_type':kind,'source_id':pk,'title':title,'content':content,'updated_at':updated.isoformat() if updated else None,'metadata':metadata or {}})
@@ -27,20 +55,8 @@ def documents():
     for c in Combo.objects.filter(is_active=True): add('COMBO',c.pk,c.name,c.description,c.updated_at)
     from django.utils import timezone
     now=timezone.now()
-    for p in Promotion.objects.filter(is_active=True,start_at__lte=now,end_at__gte=now):
-        add('PROMOTION',p.pk,p.name,f'{p.name}. Mã ưu đãi: {p.code}. Điều kiện và số lượt còn lại cần kiểm tra trực tiếp tại thời điểm hỏi.',metadata={'live_tool':'get_current_promotions'})
     for info in RestaurantInfo.objects.filter(is_active=True): add('RESTAURANT_INFO',info.pk,info.name,info.description,info.updated_at)
-    # Policies grounded in existing business code; no invented fees/refunds.
-    policies=[
-        ('BOOKING_POLICY','booking-window','Đặt bàn','Đặt bàn cần đăng nhập, ngày và giờ trong tương lai, từ 1 đến 20 khách, tên và số điện thoại hợp lệ. Khung giữ bàn mặc định là 120 phút.','customers/booking_service.py'),
-        ('BOOKING_POLICY','booking-cancel','Hủy đặt bàn','Bạn có thể hủy đặt bàn của mình khi hệ thống cho phép chuyển trạng thái. Đặt bàn đã mở đơn hàng không thể tự hủy; hãy nhắn nhân viên hỗ trợ.','customers/booking_service.py'),
-        ('PAYMENT_POLICY','payment-confirm','Thanh toán','Khách có thể xem hóa đơn của mình và báo đã thanh toán. Nhân viên xác nhận thanh toán; không suy đoán trạng thái từ thông báo của khách.','customers/payment_service.py'),
-        ('WEBSITE_GUIDE','cart','Giỏ món','Mở Thực đơn, chọn món và thêm vào giỏ. Kiểm tra giỏ món rồi mở Đặt bàn để gửi thông tin đặt bàn và món chọn trước.','customers/views.py'),
-        ('WEBSITE_GUIDE','support','Nhắn nhân viên','Mở Nhắn nhân viên để trao đổi với bộ phận hỗ trợ. Trợ lý AI và trò chuyện với nhân viên là hai chức năng riêng.','customers/module07_views.py'),
-        ('WEBSITE_GUIDE','order','Theo dõi đơn hàng','Đăng nhập và mở Lịch sử mua hàng để xem đơn của mình. Mở Hóa đơn của tôi để xem thông tin thanh toán.','customers/module07_views.py'),
-    ]
-    from django.conf import settings
-    for kind,pk,title,content,source in policies:
+    for kind,pk,title,content,source in website_policies():
         add(kind,pk,title,content,metadata={'code_source':source,'code_sha256':sha256(settings.BASE_DIR/source)})
     # A document can produce several bounded chunks; preserve source identity.
     chunks=[]
@@ -80,10 +96,23 @@ def retrieve(question,k=10):
     return rerank(question,docs,values),meta
 
 def answer(question,intent):
-    try: rows,meta=retrieve(question)
-    except (ValueError,OSError,ImportError): return grounded_fallback(question,intent)
     allowed={'BOOKING_POLICY':{'BOOKING_POLICY'},'WEBSITE_HELP':{'WEBSITE_GUIDE'},'POLICY':{'BOOKING_POLICY','PAYMENT_POLICY'},'FAQ':{'WEBSITE_GUIDE','BOOKING_POLICY','PAYMENT_POLICY'}}.get(intent)
-    rows=[r for r in rows if r['semantic_score']>=meta['hyperparameters']['semantic_threshold'] and (allowed is None or r['source_type'] in allowed)][:3]
+    try:
+        rows,meta=retrieve(question)
+    except (ValueError, OSError, ImportError, RuntimeError):
+        from .normalization import normalize
+
+        value = normalize(question)
+        terms = set(value.split()) - {'toi','cach','huong','dan','cho','hoi','nhu','the','nao','voi'}
+        known = [(len(terms & set(normalize(title).split())), kind, pk, title, content)
+                 for kind, pk, title, content, _ in website_policies() if allowed and kind in allowed]
+        matches = sorted((row for row in known if row[0] >= 2), reverse=True)
+        if matches and (len(matches) == 1 or matches[0][0] > matches[1][0]):
+            _, kind, pk, title, content = matches[0]
+            return {'answer': content, 'tool': 'policy_fallback',
+                    'sources': [{'source_type': kind, 'source_id': pk, 'title': title}]}
+        return {'answer': NO_DATA, 'tool': 'rag_retrieval', 'sources': []}
+    rows=[r for r in rows if r['source_type'] != 'PROMOTION' and r['semantic_score']>=meta['hyperparameters']['semantic_threshold'] and (allowed is None or r['source_type'] in allowed)][:3]
     if intent=='UNKNOWN':
         from .intent_router import normalize
         stop={'nha','hang','co','khong','toi','cho','hoi','la','gi','cua','mot','nao','duoc','hay','ve','nhe','vui','long','dich','vu'}
@@ -92,24 +121,13 @@ def answer(question,intent):
     if not rows: return {'answer':NO_DATA,'tool':'rag_retrieval','sources':[]}
     # Extractive answer: no external LLM or unsupported generated facts.
     chosen=rows[0]
+    if chosen['source_type'] == 'MENU_ITEM':
+        item = MenuItem.objects.filter(pk=chosen['source_id'], is_available=True, category__is_active=True).first()
+        if not item:
+            return {'answer': NO_DATA, 'tool': 'rag_retrieval', 'sources': []}
+        chosen = {**chosen, 'title': item.name, 'content': f'{item.name}. {item.description}'.strip()}
+    for kind, source_id, title, content, _ in website_policies():
+        if (kind, source_id) == (chosen['source_type'], chosen['source_id']):
+            chosen = {**chosen, 'title': title, 'content': content}
+            break
     return {'answer':chosen['content'],'tool':'rag_retrieval','sources':[{'source_type':chosen['source_type'],'source_id':chosen['source_id'],'title':chosen['title'],'chunk_id':chosen['chunk_id']}],'retrieved':[r['chunk_id'] for r in rows]}
-
-
-def grounded_fallback(question,intent):
-    """Extract only a matching code-backed policy; never pretend semantic RAG ran."""
-    from .intent_router import normalize
-    text=normalize(question)
-    key=None
-    if 'dat ban' in text and intent in ('BOOKING_POLICY','POLICY','FAQ','UNKNOWN'):
-        key='booking-cancel' if 'huy' in text else 'booking-window'
-    elif intent=='WEBSITE_HELP':
-        key='cart' if 'gio' in text else 'support' if 'nhan' in text else 'order' if 'don' in text else None
-    elif intent=='POLICY' and 'thanh toan' in text:
-        key='payment-confirm'
-    if key:
-        docs,_=documents()
-        chosen=next((row for row in docs if row['source_id']==key),None)
-        if chosen:
-            return {'answer':chosen['content'],'tool':'grounded_policy_fallback','semantic_ready':False,
-                'sources':[{'source_type':chosen['source_type'],'source_id':key,'title':chosen['title']} ]}
-    return {'answer':NO_DATA,'tool':'rag_retrieval','semantic_ready':False,'sources':[]}

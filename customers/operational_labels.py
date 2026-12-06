@@ -13,7 +13,7 @@ def clean_name(value):
 def operational_text(value):
     text=str(value or '')
     if re.search(r'(?i)demo[-_]u|nhân viên\s+demo|demo_m07_',text):return 'Hồ sơ cần xác nhận'
-    if ('@' in text and ('demo' in text.lower() or text.lower().endswith('.example'))) or re.fullmatch(r'[0\s()+.-]{9,}',text):return 'Chưa cập nhật'
+    if ('@' in text and ('demo' in text.lower() or text.lower().endswith('.example'))) or re.fullmatch(r'(?=[0\s()+.-]*0)[0\s()+.-]{9,}',text):return 'Chưa cập nhật'
     if re.search(r'(?i)demo',text) and ('đường' in text.lower() or 'địa chỉ' in text.lower()):return 'Chưa cập nhật'
     if re.match(r'(?i)^Đánh giá demo',text):return re.sub(r'(?i)demo','mô phỏng',text)
     if 'DEMO MODULE07' in text or 'DEMO INITIAL' in text:return re.sub(r'\[[^\]]*DEMO[^\]]*\]','Dữ liệu khởi tạo',text,flags=re.I)

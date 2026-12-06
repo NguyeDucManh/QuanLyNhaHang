@@ -10,6 +10,7 @@
 {% if recipe_summary %}<details><summary>Nguyên liệu trong công thức</summary><p>{% for line in recipe_summary %}{{ line.ingredient.name }}{% if not forloop.last %}, {% endif %}{% endfor %}</p><p class="help-text">Nếu có dị ứng, hãy trao đổi với nhân viên khi đặt món.</p></details>{% endif %}
 {% if rating %}<p>Rating: {{ rating|floatformat:1 }}/5</p>{% endif %}<form class="add-form" action="{% url 'update_cart' dish.id %}" method="post">{% csrf_token %}{% if booking_menu %}<input name="return_to" type="hidden" value="booking_menu">{% endif %}<input type="hidden" name="topping_selection" value="1"><label>Số lượng<input type="number" name="quantity" value="1" min="1" max="99"></label><p>Topping áp dụng cho toàn bộ số lượng món này trong giỏ.</p>{% for top in toppings %}<label><input type="checkbox" name="toppings" value="{{ top.pk }}">{{ top.name }} · {{ top.price }} ₫</label>{% endfor %}<button class="button">Thêm vào giỏ món</button></form></div>
 </div>
-{% if related %}<h2>Cùng danh mục</h2><div class="dish-grid">{% for dish in related %}{% include "customer/_dish.html" %}{% endfor %}</div>{% endif %}
+{% if related %}<h2>Món tương tự</h2><div class="dish-grid">{% for dish in related %}{% include "customer/_dish.html" %}{% endfor %}</div>{% endif %}
+{% if pairing %}<h2>Món ăn kèm</h2><div class="dish-grid">{% for dish in pairing %}{% include "customer/_dish.html" %}{% endfor %}</div>{% endif %}
 </section>
 {% endblock %}

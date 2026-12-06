@@ -1,0 +1,49 @@
+{% load money %}
+  <div class="business-actions order-kpis">
+    <span>Tổng bàn <strong>{{ table_total }}</strong></span><span>Bàn có lịch <strong>{{ table_booked }}</strong></span>
+    <span>Trống <strong>{{ table_free }}</strong></span><span>Đang phục vụ <strong>{{ table_occupied }}</strong></span>
+    <span>Giữ chỗ <strong>{{ table_held }}</strong></span><span>Chờ phân công <strong>{{ unassigned }}</strong></span>
+    <span>Tổng lượt <strong>{{ timeline|length }}</strong></span>
+    <span>Đã xác nhận <strong>{{ confirmed }}</strong></span>
+    <span>Chờ cọc <strong>{{ awaiting_deposit }}</strong></span>
+    <span>Quá hạn cọc <strong>{{ expired_deposits }}</strong></span>
+  </div>
+{% for area, tables in areas.items %}
+<section class="panel">
+  <h2>{{ area }}</h2>
+  <div class="booking-monitor-grid">
+    {% for table, reservations, state, label, orders in tables %}
+    <details class="booking-monitor-table" data-table-state="{{ state }}" data-realtime-key="{{ table.pk }}">
+      <summary>
+        <span class="booking-monitor-icon" aria-hidden="true"><i></i><b></b><i></i></span>
+        <strong>{{ table.code }}</strong><span>{{ table.capacity }} ghế · {{ label }}</span>
+        <small>Xem chi tiết</small>
+      </summary>
+      <div class="booking-monitor-detail">
+        {% for order in orders %}
+        <article>
+          <h3><a href="{% url 'admin_order_detail' order.pk %}">{{ order.display_number }}</a></h3>
+          <p>Khách hàng · {% if order.customer_id %}{{ order.customer.get_full_name|default:order.customer.username }}{% elif order.booking_id %}{{ order.booking.name }}{% else %}Khách tại bàn{% endif %}</p>
+          <p>Bắt đầu · {{ order.monitor_started|date:"H:i · d/m/Y" }}</p>
+          <p>Phục vụ · {{ order.monitor_assignee.full_name|default:"Chưa phân công" }}</p>
+          <p>Tổng tiền · <strong>{{ order.total_amount|money }}</strong></p>
+          {% if show_invoices %}<p>Thanh toán · {{ order.invoice.get_status_display|default:"Chưa lập hóa đơn" }}</p>{% endif %}
+          {% if show_items %}<h4>Món đã gọi và trạng thái bếp</h4><ul>{% for item in order.items.all %}<li>{{ item.item_name }} × {{ item.quantity }} · {{ item.get_kitchen_status_display }}</li>{% empty %}<li>Chưa có món.</li>{% endfor %}</ul>{% endif %}
+        </article>
+        {% empty %}{% if show_orders %}<p>Không tìm thấy đơn đang phục vụ cho bàn này vào ngày đã chọn.</p>{% endif %}{% endfor %}
+      <h3>Booking trong ngày</h3>
+      {% for booking in reservations %}{% include 'admin/restaurant/_monitor_slot.html' %}{% empty %}<p>Chưa có lịch đặt trong ngày.</p>{% endfor %}
+      {% if show_history %}<a href="{% url 'table_history' table.pk %}">Lịch sử bàn</a>{% endif %}
+      </div>
+    </details>
+    {% endfor %}
+  </div>
+</section>
+{% endfor %}
+<section class="panel">
+  <h2>Timeline theo giờ</h2>
+  {% for booking in timeline %}
+    <article class="booking-monitor-table"><strong>{{ booking.table.code|default:'Chưa gán bàn' }}</strong>{% include 'admin/restaurant/_monitor_slot.html' %}</article>
+  {% empty %}<p>Chưa có lượt đặt bàn trong ngày.</p>{% endfor %}
+</section>
+

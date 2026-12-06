@@ -4,3 +4,51 @@
 
 .admin-group .dashboard-grid{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:20px}.admin-group .panel .work-facts{grid-template-columns:repeat(2,minmax(0,1fr))}.admin-group .work-facts{margin-bottom:18px}.admin-group .panel h3{font-size:18px}.admin-group .orders-table{font-size:11px}.admin-group .table-scroll{max-width:100%}@media(max-width:900px){.admin-group .dashboard-grid{grid-template-columns:1fr}.admin-group .panel .work-facts{grid-template-columns:1fr 1fr}}
 .booking-workspace .field{display:flex;flex-direction:column;gap:7px;min-width:0}.booking-workspace .field>input,.booking-workspace .field>select,.booking-workspace .field>textarea{width:100%;min-width:0}.booking-workspace .form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.workspace .booking-panel .section-heading h2{font-family:Inter,'Segoe UI',Arial,sans-serif;font-size:24px}.dashboard-order{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;border-bottom:1px solid #dce5d5;padding:14px 0;font-size:12px}.dashboard-order strong{overflow-wrap:anywhere}.dashboard-order small{display:block;margin-top:5px}.dashboard-order>div:last-child{display:grid;justify-items:end;gap:8px}.stock-activity{display:flex;justify-content:space-between;gap:18px;border-bottom:1px solid #e2e7d8;padding:12px 0;font-size:13px}.stock-activity small{display:block;font-size:11px}.booking-record-actions details summary{font-size:11px;cursor:pointer;color:#145443}.booking-record-actions details form{margin:6px 0}@media(max-width:600px){.booking-workspace .form-grid{grid-template-columns:1fr}.stock-activity{flex-direction:column;gap:5px}}
+.booking-monitor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: .75rem; }
+.booking-monitor-table { padding: .85rem; border: 1px solid #e0e7e1; border-radius: .75rem; background: #f4f6f4; color: #17382e; }
+.booking-monitor-table summary { cursor: pointer; }
+.booking-monitor-table + .booking-monitor-table { margin-block-start: .35rem; }
+.booking-monitor-grid .booking-monitor-table { margin: 0; }
+.resource-search.orders-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 132px), 1fr));
+  align-items: end;
+  gap: .65rem;
+}
+.orders-filters label { display: grid; gap: .25rem; min-width: 0; }
+.orders-filters :is(input, select) { width: 100%; min-width: 0; }
+.orders-filters .view-button { justify-content: center; }
+.order-kpis > span {
+  display: inline-flex;
+  align-items: center;
+  gap: .5rem;
+  border: 1px solid #e0e7e1;
+  background: #f4f6f4;
+  padding: .45rem .65rem;
+  border-radius: .55rem;
+}
+.booking-monitor-table[data-table-state="reserved"] { border-color: #a8c8e8; background: #edf6ff; }
+.booking-monitor-table[data-table-state="occupied"] { border-color: #d6bb6f; background: #fff6d9; }
+.booking-monitor-table[data-table-state="held"] { border-color: #e3b483; background: #fff2e5; }
+.booking-monitor-table[data-table-state="conflict"] { border-color: #e0a6a6; background: #fff1f1; }
+.booking-monitor-table[data-table-state="open"] { border-color: #b3d4bb; background: #edf6ee; }
+
+.booking-monitor-grid { align-items: start; }
+.booking-monitor-grid .booking-monitor-table summary {
+  display: grid;
+  justify-items: center;
+  gap: .35rem;
+  min-height: 8rem;
+  padding: .65rem;
+  list-style: none;
+  text-align: center;
+}
+.booking-monitor-grid summary::-webkit-details-marker { display: none; }
+.booking-monitor-grid summary strong { font-size: 1.2rem; }
+.booking-monitor-grid summary small { text-decoration: underline; }
+.booking-monitor-icon { display: flex; align-items: center; gap: .25rem; color: #124d3d; }
+.booking-monitor-icon i { width: .55rem; height: 1rem; border: 2px solid currentColor; border-radius: .25rem; }
+.booking-monitor-icon b { width: 2.1rem; height: 1.5rem; border-radius: .45rem; background: currentColor; }
+.booking-monitor-detail { border-top: 1px solid #dde6dd; padding: .75rem .25rem; overflow-wrap: anywhere; }
+.booking-monitor-detail article { background: white; padding: .75rem; margin-bottom: .75rem; border-radius: .5rem; }
+.booking-monitor-detail p { margin: .35rem 0; }

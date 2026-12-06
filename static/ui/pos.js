@@ -47,6 +47,18 @@
     }
   });
   let busy = false;
+  let refreshPending = false;
+  function announceService(current, next) {
+    const notice = next.querySelector('[data-service-notice]');
+    if (!notice) return;
+    const oldTables = new Set([...current.querySelectorAll('[data-service-table]')].map(row => row.dataset.serviceTable));
+    const oldReady = new Set([...current.querySelectorAll('[data-service-ready]')].map(row => row.dataset.serviceReady));
+    const added = [...next.querySelectorAll('[data-service-table]')].filter(row => !oldTables.has(row.dataset.serviceTable));
+    const ready = [...next.querySelectorAll('[data-service-ready]')].filter(row => !oldReady.has(row.dataset.serviceReady));
+    if (added.length) notice.textContent = 'Bạn vừa được phân công phục vụ bàn ' + added.map(row => row.dataset.serviceTable).join(', ') + '.';
+    else if (ready.length) notice.textContent = 'Có món sẵn sàng tại bàn bạn phụ trách.';
+    else notice.textContent = current.querySelector('[data-service-notice]')?.textContent || '';
+  }
   async function refresh(url = new URL(location.href), navigate = false) {
     if (busy || document.hidden) return;
     busy = true;
@@ -57,7 +69,9 @@
       const next = doc.querySelector('.pos-layout');
       if (!next) return;
       const selectedArea = area?.value || '';
-      document.querySelector('.pos-layout').replaceWith(next);
+      const current = document.querySelector('.pos-layout');
+      announceService(current, next);
+      current.replaceWith(next);
       floor = next.querySelector('.pos-floor');
       area = next.querySelector('#pos-area');
       if (area) area.value = selectedArea;
@@ -68,14 +82,37 @@
       filterCatalog();
       if (navigate) history.pushState({}, '', url);
     } catch { /* Retain the last successful view when the network is unavailable. */ }
-    finally { busy = false; }
+    finally {
+      busy = false;
+      if (refreshPending) {
+        refreshPending = false;
+        void refresh();
+      }
+    }
   }
   window.addEventListener('popstate', () => refresh());
-  const interval = setInterval(() => refresh(), 30000);
-  let socket;
-  if (document.querySelector('.pos-layout').dataset.kitchenAccess === 'true') {
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) void refresh(); });
+  let interval = setInterval(() => refresh(), 5000);
+  let socket, timer, stopped = false;
+  function connect() {
     socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/management/kitchen/');
-    socket.addEventListener('message', () => refresh());
+    socket.addEventListener('open', () => { void refresh(); });
+    socket.addEventListener('message', () => {
+      if (busy) refreshPending = true;
+      else void refresh();
+    });
+    socket.addEventListener('close', (event) => {
+      if (!stopped && event.code !== 4403) timer = setTimeout(connect, 4000);
+    });
   }
-  window.addEventListener('pagehide', () => { clearInterval(interval); socket?.close(); });
+  const connectAllowed = document.querySelector('.pos-layout').dataset.kitchenAccess === 'true';
+  if (connectAllowed) connect();
+  window.addEventListener('pagehide', () => { stopped = true; clearInterval(interval); clearTimeout(timer); socket?.close(); });
+  window.addEventListener('pageshow', (event) => {
+    if (!event.persisted) return;
+    stopped = false;
+    interval = setInterval(() => refresh(), 5000);
+    if (connectAllowed) connect();
+    else void refresh();
+  });
 })();

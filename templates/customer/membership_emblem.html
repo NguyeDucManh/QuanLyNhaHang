@@ -1,0 +1,5 @@
+<svg class="loyalty-emblem" width="38" height="38" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+{% if tier == 'GOLD' or tier == 'VIP' %}<path d="m4 9 6 5 6-8 6 8 6-5-3 14H7zM8 26h16"/>
+{% elif tier == 'SILVER' %}<circle cx="16" cy="12" r="7"/><path d="m11 18-3 10 8-4 8 4-3-10m-5-9 1 2 2 .3-1.5 1.5.4 2.2-1.9-1-1.9 1 .4-2.2-1.5-1.5 2-.3z"/>
+{% else %}<circle cx="16" cy="11" r="4"/><path d="M7 25a9 9 0 0 1 18 0z"/>{% endif %}
+</svg>

@@ -1,0 +1,31 @@
+﻿.purchase-workspace { color: #17382e; }
+.purchase-workspace h1 { margin-bottom: 1.2rem; }
+.purchase-summary, .purchase-grid { display: grid; gap: 1rem; }
+.purchase-summary { grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); margin: 0 0 1.5rem; }
+.purchase-summary > div, .purchase-card { padding: 1rem; background: #fff; border: 1px solid #e0e7e1; border-radius: 1rem; }
+.purchase-summary dt { font-size: .88rem; }
+.purchase-summary dd { margin: .3rem 0 0; font-size: 1.22rem; font-weight: 750; }
+.purchase-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
+.purchase-tabs a, .purchase-badge { display: inline-block; padding: .45rem .75rem; border-radius: .55rem; background: #edf4ef; color: #124d3d; }
+.purchase-tabs a[aria-current], .purchase-filters button { background: #124d3d; color: #fff; }
+.purchase-filters { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 140px),1fr)); align-items: end; gap: .75rem; margin: 1rem 0 1.5rem; }
+.purchase-filters label { display: grid; gap: .3rem; font-weight: 600; }
+.purchase-filters :is(input,select) { width: 100%; min-width: 0; border: 1px solid #e0e7e1; border-radius: .55rem; padding: .6rem; background: #fff; }
+.purchase-grid { grid-template-columns: repeat(auto-fit,minmax(min(100%, 330px),1fr)); margin-bottom: 1rem; }
+.purchase-card { display: flex; flex-direction: column; align-items: stretch; gap: .75rem; min-width: 0; }
+.purchase-card header { display: flex; flex-wrap: wrap; gap: .5rem; align-items: start; justify-content: space-between; }
+.purchase-card h2, .purchase-card p { margin: 0; }
+.purchase-card h2 { font-size: 1.18rem; }
+.purchase-card > .purchase-badge { align-self: flex-start; background: #fff4db; }
+.purchase-items { list-style: none; padding: 0; margin: 0; }
+.purchase-items li { display: flex; align-items: center; gap: .6rem; padding-block: .23rem; }
+.purchase-items img { width: 42px; height: 36px; object-fit: cover; border-radius: .38rem; }
+.purchase-money { margin: auto 0 0; padding-block: .45rem; border-block: 1px solid #e0e7e1; }
+.purchase-money div { display: flex; justify-content: space-between; gap: .6rem; padding-block: .2rem; }
+.purchase-money dd { margin: 0; font-weight: 650; text-align: right; }
+@media (max-width: 540px) {
+  .purchase-summary { gap: .5rem; }
+  .purchase-summary > div { padding: .65rem; }
+  .purchase-summary dd { font-size: 1rem; }
+  .purchase-filters { gap: .55rem; }
+}

@@ -1,5 +1,37 @@
 (() => {
   'use strict';
+  function updatePicker(form) {
+    const query = form.querySelector('[data-picker-search]').value.toLocaleLowerCase('vi');
+    const category = form.querySelector('[data-picker-category]').value;
+    const menu = form.querySelector('[name=menu_item]:checked');
+    for (const card of form.querySelectorAll('[data-picker-card]')) {
+      card.hidden = (category && card.dataset.category !== category) ||
+        !card.dataset.name.toLocaleLowerCase('vi').includes(query);
+    }
+    let total = Number(menu?.dataset.price || 0);
+    for (const row of form.querySelectorAll('[data-picker-topping]')) {
+      const input = row.querySelector('input');
+      row.hidden = !menu || !row.dataset.dishes.trim().split(/\s+/).includes(menu.value);
+      input.disabled = row.hidden;
+      if (row.hidden) input.checked = false;
+      if (input.checked) total += Number(input.dataset.price);
+    }
+    form.querySelector('[data-picker-total]').textContent = menu
+      ? 'Tạm tính ' + new Intl.NumberFormat('vi-VN', {style:'currency',currency:'VND'}).format(total * Number(form.elements.quantity.value))
+      : '';
+  }
+  document.addEventListener('input', event => {
+    const form = event.target.closest('.order-picker');
+    if (form) updatePicker(form);
+  });
+  document.addEventListener('click', event => {
+    if (event.target.closest('[data-v5-print]')) { window.print(); return; }
+    const button = event.target.closest('[data-picker-step]');
+    if (!button) return;
+    const quantity = button.form.elements.quantity;
+    quantity.stepUp(Number(button.dataset.pickerStep));
+    quantity.dispatchEvent(new Event('input', {bubbles:true}));
+  });
   const root = document.querySelector('main [data-realtime-root]');
   if (!root || !root.dataset.realtimeSocket) return;
   const region = root.querySelector('[data-realtime-region]');
@@ -17,10 +49,15 @@
   }
   function patch(html) {
     const saved = drafts();
+    const openDetails = new Set([...region.querySelectorAll('details[open][data-realtime-key]')]
+      .map(details => details.dataset.realtimeKey));
     const focus = document.activeElement;
     const focused = focus?.closest('form') && region.contains(focus)
       ? {action:focus.closest('form').action, name:focus.name, start:focus.selectionStart, end:focus.selectionEnd} : null;
     region.innerHTML = html; // Same-origin Django HTML, escaped and authorized by the existing views.
+    for (const details of region.querySelectorAll('details[data-realtime-key]')) {
+      if (openDetails.has(details.dataset.realtimeKey)) details.open = true;
+    }
     for (const draft of saved) {
       const form = [...region.querySelectorAll('form')].find(f => f.action === draft.action);
       if (!form) continue;
@@ -61,7 +98,7 @@
     socket.onmessage = event => {
       try {
         const message = JSON.parse(event.data);
-        if (['order.updated','kitchen.queue_changed','invoice.updated','payment.updated'].includes(message.type)) refresh();
+        if (['order.updated','orders.updated','kitchen.queue_changed','invoice.updated','payment.updated','control.updated'].includes(message.type)) refresh();
       } catch { /* Ignore malformed notifications. HTTP remains the source of truth. */ }
     };
     socket.onclose = event => {
@@ -92,5 +129,19 @@
   });
   window.addEventListener('pagehide',()=>{ stopped=true; clearTimeout(timer); socket?.close(); });
   window.addEventListener('pageshow',event=>{ if(event.persisted) { stopped=false; retry=0; connect(); } });
+  if (root.dataset.realtimeSocket === '/ws/management/kitchen/' || root.dataset.realtimeSocket.startsWith('/ws/management/orders/')) {
+    setInterval(() => { if (!document.hidden && !region.contains(document.activeElement)) refresh(); }, 4000);
+  }
+  if (root.dataset.realtimeSocket === '/ws/management/kitchen/') {
+    setInterval(() => {
+      for (const clock of root.querySelectorAll('[data-kitchen-due]')) {
+        const remaining = (Date.parse(clock.dataset.kitchenDue) - Date.now()) / 1000;
+        if (Number.isFinite(remaining)) clock.value = Math.max(0, clock.max - remaining);
+      }
+    }, 300);
+  }
+  if (root.dataset.realtimeSocket === '/ws/management/orders/' && root.dataset.realtimePartial.includes('table-assignments')) {
+    setInterval(() => { if (!document.hidden && !region.contains(document.activeElement)) refresh(); }, 30000);
+  }
   connect();
 })();

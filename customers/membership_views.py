@@ -1,4 +1,5 @@
 import uuid
+from collections import Counter
 from decimal import Decimal
 from django import forms
 from django.contrib import messages
@@ -24,9 +25,11 @@ def members(request):
     if query:
         users = users.filter(Q(username__icontains=query)|Q(first_name__icontains=query)|Q(last_name__icontains=query))
     tiers, _ = service.policy()
+    summaries = service.spend_summaries(users.values_list('pk', flat=True))
+    distribution = Counter(service.status(pk, summary=summary, tiers=tiers)['tier']
+                           for pk, summary in summaries.items())
     selected = request.GET.get('tier', '')
     if selected in ('MEMBER', 'SILVER', 'GOLD', 'VIP'):
-        summaries = service.spend_summaries(users.values_list('pk', flat=True))
         ids = [pk for pk, summary in summaries.items() if service.status(pk, summary=summary, tiers=tiers)['tier'] == selected]
         users = users.filter(pk__in=ids)
     page = Paginator(users, 20).get_page(request.GET.get('page'))
@@ -35,6 +38,7 @@ def members(request):
     rows = [{'customer': user, 'member': service.status(user.pk, summary=summaries[user.pk], tiers=tiers),
         'account': accounts.get(user.pk)} for user in page]
     return render(request, 'admin/membership/members.html', {'admin_page': 'loyalty', 'rows': rows, 'pagination': page,
+        'member_kpis': [('Tổng thành viên', sum(distribution.values()))] + [(tier['tier'], distribution[tier['tier']]) for tier in tiers],
         'tiers': tiers, 'selected_tier': selected, 'query': query, 'enabled': service.enabled(),
         'can_policy': has_capability(request.user, 'customers.manage_membership_policy')})
 
@@ -86,8 +90,7 @@ class RefundForm(forms.Form):
 @capability_required('customers.view_invoice')
 @capability_required('customers.view_payment')
 def refund(request, pk):
-    from .service_scope import invoices
-    invoice = get_object_or_404(invoices(request.user), pk=pk)
+    invoice = get_object_or_404(Invoice, pk=pk)
     form = RefundForm(request.POST or None)
     if request.method == 'POST' and form.is_valid():
         values = form.cleaned_data.copy();values.pop('confirm_completed')

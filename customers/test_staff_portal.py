@@ -35,6 +35,20 @@ class StaffPortalTests(Module07Fixtures,TestCase):
         response=self.client.get(reverse('my_work'),{'week':(self.day+timedelta(days=30)).isoformat()});self.assertEqual(sum(len(day['rows']) for day in response.context['week_days']),0)
     def test_bad_week_query_falls_back_without_error(self):
         self.assertEqual(self.client.get(reverse('my_work'),{'week':'garbage'}).status_code,200)
+
+    def test_pos_is_separate_from_dashboard(self):
+        url = reverse('staff_home')
+        self.assertNotContains(self.client.get(url), 'pos-floor-component')
+        self.assertContains(self.client.get(url, {'view': 'pos'}), 'pos-floor-component')
+
+    def test_month_calendar_uses_owned_shifts(self):
+        own = self.approved_schedule()
+        response = self.client.get(reverse('my_work'), {
+            'tab': 'schedule', 'calendar': 'month', 'month': own.work_date.strftime('%Y-%m'),
+        })
+        self.assertContains(response, 'staff-month-grid')
+        rows = [row.pk for day in response.context['calendar_days'] if day for row in day['rows']]
+        self.assertEqual(rows, [own.pk])
     def test_nav_requires_actual_capabilities(self):
         for group in self.staff.groups.all():group.permissions.clear()
         self.staff.user_permissions.clear()

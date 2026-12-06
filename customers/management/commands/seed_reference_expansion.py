@@ -1,6 +1,7 @@
 """Reference catalog for demonstration only. No fabricated supplier contacts or stock."""
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
+import json,unicodedata,hashlib
 from customers.models import Ingredient, Supplier, RecipeReference
 
 # Completely separate from the customer-facing menu and inventory consumption.
@@ -34,11 +35,11 @@ EXTRA_INGREDIENTS = [
  ("Hạt sen","kg"),("Đậu Hà Lan","kg"),
 ]
 SUPPLIERS = [
- ("DEMO-NCC004","DEMO - Nguồn hải sản đông lạnh"),
- ("DEMO-NCC005","DEMO - Nguồn thịt và gia cầm"),
- ("DEMO-NCC006","DEMO - Nguồn rau củ hữu cơ"),
- ("DEMO-NCC007","DEMO - Nguồn gia vị và thực phẩm khô"),
- ("DEMO-NCC008","DEMO - Nguồn nguyên liệu làm bánh"),
+ ("DEMO-NCC004","Nguồn hải sản đông lạnh"),
+ ("DEMO-NCC005","Nguồn thịt và gia cầm"),
+ ("DEMO-NCC006","Nguồn rau củ hữu cơ"),
+ ("DEMO-NCC007","Nguồn gia vị và thực phẩm khô"),
+ ("DEMO-NCC008","Nguồn nguyên liệu làm bánh"),
 ]
 
 def build_references():
@@ -69,9 +70,20 @@ class Command(BaseCommand):
         summary={"reference_recipes":len(REFERENCES),"suppliers":len(SUPPLIERS),
                  "ingredient_catalog":len(EXTRA_INGREDIENTS),"mode":"apply" if options["apply"] else "preview",
                  "no_changes_to":"MenuItem, RecipeIngredient, stock, prices, purchases, payments, bookings"}
+        def normalized(value):return ' '.join(unicodedata.normalize('NFC',value).split()).casefold()
+        ingredients=list(Ingredient.objects.all());suppliers=list(Supplier.objects.all())
+        summary['ingredients_already_present']=sum(any(normalized(row.name)==normalized(name) for row in ingredients) for name,unit in EXTRA_INGREDIENTS)
+        summary['ingredients_to_create']=len(EXTRA_INGREDIENTS)-summary['ingredients_already_present']
+        summary['supplier_templates_active']=False
         if not options["apply"]:
-            self.stdout.write(str(summary)); return
+            self.stdout.write(json.dumps(summary,ensure_ascii=False)); return
         with transaction.atomic():
+            from django.db import connection
+            with connection.cursor() as cursor:cursor.execute('SELECT pg_advisory_xact_lock(8410142026)')
+            from customers.models import Category,MenuItem,Topping,Combo,ComboItem,RecipeIngredient
+            protected=(Category,MenuItem,Topping,Topping.menu_items.through,Combo,ComboItem,RecipeIngredient)
+            def snapshot():return {model.__name__:hashlib.sha256(json.dumps(list(model.objects.order_by('pk').values()),sort_keys=True,default=str,ensure_ascii=False).encode()).hexdigest() for model in protected}
+            menu_before=snapshot();old_ingredients=list(Ingredient.objects.order_by('pk').values());old_suppliers=list(Supplier.objects.order_by('pk').values());created={'recipes':0,'suppliers':0,'ingredients':0}
             # Never rewrite pre-existing or user-edited records.
             for row in REFERENCES:
                 existing=RecipeReference.objects.filter(code=row["code"]).first()
@@ -79,19 +91,26 @@ class Command(BaseCommand):
                     raise CommandError(f"Recipe reference code conflict: {row['code']}")
                 if RecipeReference.objects.filter(name=row["name"]).exclude(code=row["code"]).exists():
                     raise CommandError(f"Recipe reference name conflict: {row['name']}")
-                RecipeReference.objects.get_or_create(code=row["code"],defaults={k:v for k,v in row.items() if k!="code"})
+                _,new=RecipeReference.objects.get_or_create(code=row["code"],defaults={k:v for k,v in row.items() if k!="code"});created['recipes']+=int(new)
             for code,name in SUPPLIERS:
                 existing=Supplier.objects.filter(code=code).first()
                 if existing and existing.name!=name: raise CommandError(f"Supplier code conflict: {code}")
-                Supplier.objects.get_or_create(code=code,defaults={"name":name,"is_active":True})
+                matches=[v for v in Supplier.objects.all() if normalized(v.name)==normalized(name)]
+                if len(matches)>1:raise CommandError('Supplier normalized-name conflict')
+                if not existing and not matches:
+                    Supplier.objects.create(code=code,name=name,is_active=False);created['suppliers']+=1
             for index,(name,unit) in enumerate(EXTRA_INGREDIENTS,1):
                 code=f"DEMO-NL{index:03}"
                 same_code=Ingredient.objects.filter(code=code).first()
-                if same_code and (same_code.name!=name or same_code.unit!=unit):
+                if same_code and normalized(same_code.name)!=normalized(name):
                     raise CommandError(f"Ingredient code conflict: {code}")
-                by_name=list(Ingredient.objects.filter(name=name))
-                if len(by_name)>1 or (by_name and by_name[0].unit!=unit):
+                by_name=[v for v in Ingredient.objects.all() if normalized(v.name)==normalized(name)]
+                if len(by_name)>1:
                     raise CommandError(f"Ingredient duplicate/unit conflict: {name}")
                 if not by_name:
-                    Ingredient.objects.create(code=code,name=name,unit=unit,current_stock=0,minimum_stock=0,is_active=True)
-        self.stdout.write(self.style.SUCCESS(str(summary)))
+                    Ingredient.objects.create(code=code,name=name,unit=unit,current_stock=0,minimum_stock=0,is_active=True);created['ingredients']+=1
+            # Keep existing stock, units, names and supplier contacts verbatim.
+            if list(Ingredient.objects.filter(pk__in=[v['id'] for v in old_ingredients]).order_by('pk').values())!=old_ingredients or list(Supplier.objects.filter(pk__in=[v['id'] for v in old_suppliers]).order_by('pk').values())!=old_suppliers or snapshot()!=menu_before:
+                raise CommandError('Protected existing records changed; rollback reference import')
+            summary['created']=created
+        self.stdout.write(self.style.SUCCESS(json.dumps(summary,ensure_ascii=False)))

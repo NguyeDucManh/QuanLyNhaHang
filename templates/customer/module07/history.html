@@ -1,1 +1,65 @@
-{% extends 'customer/base.html' %}{% load money %}{% load ui_vi %}{% block content %}<section class="container section"><h1>Lịch sử mua hàng</h1>{% for order in orders %}<article class="form-card"><h2><a href="{% url 'purchase_detail' order.pk %}">{{ order.order_number }}</a></h2><p>{{ order.created_at }} · {{ order.table|default:'Mang đi' }} · {{ order.get_status_display }}</p><p>Tổng: {{ order.total_amount|money }} · Hóa đơn: {{ order.invoice.get_status_display|default:'Chưa xuất' }}</p></article>{% empty %}<p>Chưa có đơn hàng.</p>{% endfor %}</section>{% endblock %}
+﻿{% extends 'customer/base.html' %}
+{% load money static %}
+{% block content %}
+<link rel="stylesheet" href="{% static 'ui/purchase-workspace.css' %}">
+<section class="container section purchase-workspace">
+  <header><h1>Lịch sử mua hàng</h1></header>
+  <dl class="purchase-summary">
+    <div><dt>Tổng đơn</dt><dd>{{ order_total }}</dd></div>
+    <div><dt>Đang phục vụ</dt><dd>{{ active_total }}</dd></div>
+    <div><dt>Chờ thanh toán</dt><dd>{{ unpaid_total }}</dd></div>
+    <div><dt>Hoàn thành</dt><dd>{{ completed_total }}</dd></div>
+    <div><dt>Đã hủy</dt><dd>{{ cancelled_total }}</dd></div>
+    <div><dt>Chi tiêu hợp lệ</dt><dd>{{ eligible_spend|money }}</dd></div>
+  </dl>
+  <nav class="purchase-tabs" aria-label="Lọc trạng thái">
+    <a href="?"{% if not selected %} aria-current="page"{% endif %}>Tất cả</a>
+    <a href="?status=active"{% if selected == 'active' %} aria-current="page"{% endif %}>Đang phục vụ</a>
+    <a href="?status=unpaid"{% if selected == 'unpaid' %} aria-current="page"{% endif %}>Chờ thanh toán</a>
+    <a href="?status=COMPLETED"{% if selected == 'COMPLETED' %} aria-current="page"{% endif %}>Hoàn thành</a>
+    <a href="?status=CANCELLED"{% if selected == 'CANCELLED' %} aria-current="page"{% endif %}>Đã hủy</a>
+  </nav>
+  <form class="purchase-filters" method="get">
+    {% if selected %}<input type="hidden" name="status" value="{{ selected }}">{% endif %}
+    <label>Mã đơn hoặc hóa đơn<input name="q" value="{{ request.GET.q }}" type="search" placeholder="Tìm mã đơn"></label>
+    <label>Từ ngày<input name="start" value="{{ request.GET.start }}" type="date"></label>
+    <label>Đến ngày<input name="end" value="{{ request.GET.end }}" type="date"></label>
+    <label>Sắp xếp<select name="sort"><option value="newest">Mới nhất</option><option value="oldest"{% if request.GET.sort == 'oldest' %} selected{% endif %}>Cũ nhất</option></select></label>
+    <button class="button" type="submit">Lọc đơn</button>
+  </form>
+  <div class="purchase-grid">
+    {% for order in orders %}
+    <article class="purchase-card">
+      <header>
+        <div><h2><a href="{% url 'purchase_detail' order.pk %}" title="{{ order.order_number }}">{{ order.display_number }}</a></h2>
+        <p>{{ order.created_at|date:"d/m/Y H:i" }} · {{ order.table.code|default:'Mang đi' }} · {% if order.booking_id %}Đặt bàn{% elif order.from_qr %}QR tại bàn{% else %}Trực tiếp{% endif %}</p></div>
+        <span class="purchase-badge">{{ order.get_status_display }}</span>
+      </header>
+      {% if order.is_demo_transaction %}<span class="purchase-badge">Giao dịch mô phỏng</span>{% endif %}
+      <ul class="purchase-items">
+        {% for item in order.items.all|slice:':3' %}
+        <li>{% if item.menu_item.image %}<img src="{% static item.menu_item.image %}" alt="" loading="lazy">{% endif %}<span>{{ item.item_name }} × {{ item.quantity }}</span></li>
+        {% endfor %}
+      </ul>
+      <dl class="purchase-money">
+        <div><dt>Tạm tính</dt><dd>{{ order.subtotal|money }}</dd></div>
+        {% if order.discount_amount %}<div><dt>Giảm Membership</dt><dd>{{ order.discount_amount|money }}</dd></div>{% endif %}
+        {% if order.invoice.deposit_applied_amount %}<div><dt>Cọc đã khấu trừ</dt><dd>{{ order.invoice.deposit_applied_amount|money }}</dd></div>{% endif %}
+        <div><dt>Tổng hóa đơn</dt><dd>{{ order.total_amount|money }}</dd></div>
+        {% if order.invoice %}<div><dt>{{ order.invoice.invoice_number }}</dt><dd>{{ order.invoice.get_status_display }}</dd></div>{% endif %}
+      </dl>
+      <footer class="purchase-tabs">
+        <a href="{% url 'purchase_detail' order.pk %}">Xem chi tiết</a>
+        {% if order.invoice %}<a href="{% url 'customer_invoice_detail' order.invoice.pk %}">Xem hóa đơn</a>{% endif %}
+        {% if order.status == 'COMPLETED' and order.invoice.status == 'PAID' %}<a href="{% url 'reviews' %}">Viết đánh giá</a>{% endif %}
+      </footer>
+    </article>
+    {% empty %}<p>Chưa có đơn hàng phù hợp.</p>{% endfor %}
+  </div>
+  {% if orders.has_other_pages %}<nav class="purchase-tabs" aria-label="Phân trang">
+    {% if orders.has_previous %}<a href="?{{ filter_query }}&amp;page={{ orders.previous_page_number }}">Trang trước</a>{% endif %}
+    <span>Trang {{ orders.number }}/{{ orders.paginator.num_pages }}</span>
+    {% if orders.has_next %}<a href="?{{ filter_query }}&amp;page={{ orders.next_page_number }}">Trang sau</a>{% endif %}
+  </nav>{% endif %}
+</section>
+{% endblock %}

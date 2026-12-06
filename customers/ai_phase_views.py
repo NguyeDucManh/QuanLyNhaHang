@@ -1,3 +1,4 @@
+from datetime import date
 from .ai.face.runtime import face_api
 import json
 from collections import Counter
@@ -17,48 +18,84 @@ def metadata(kind):
     try: return read_json(latest(kind)/'metadata.json')
     except (ValueError,FileNotFoundError): return None
 
+
+def demand_chart(operational):
+    if not operational or not operational['series']:
+        return []
+    series = operational['series']
+    history = [{'date': row['date'], 'value': row['orders'], 'predicted': False}
+               for row in operational['history'][-7:]]
+    future = [{'date': date.fromisoformat(row['date']), 'value': row['predicted'], 'predicted': True}
+              for row in series['order_count']]
+    ceiling = max(row['value'] for row in history + future) or 1
+    return [{**row, 'height': round(row['value'] / ceiling * 100, 2)} for row in history + future]
+
 @role_required('ADMIN','MANAGER')
 def dashboard(request):
-    from .rbac import has_capability
-    from .employee_identity import operational_employees
-    employees=operational_employees()
-    can_faces=has_capability(request.user,'customers.change_employee')
-    profiles=FaceProfile.objects.filter(employee__in=employees)
-    return render(request,'admin/ai/operational_dashboard.html',{'admin_page':'ai-dashboard',
-        'profiles':profiles.count() if can_faces else 0,
-        'embeddings':FaceEmbedding.objects.filter(profile__in=profiles).count() if can_faces else 0,
-        'calibrated':profiles.filter(threshold__isnull=False).count() if can_faces else 0,'can_faces':can_faces,
-        'can_schedule_ai':all(has_capability(request.user,'customers.'+key) for key in ('view_workschedule','add_workschedule','change_workschedule'))})
+    recommendation=metadata('recommendation'); forecast=metadata('forecast'); chatbot=metadata('chatbot'); evaluation=metadata('evaluation')
+    return render(request,'admin/ai/dashboard.html',{'admin_page':'ai-dashboard','employee_total':Employee.objects.filter(is_active=True).count(),'recommendation':recommendation,'forecast':forecast,'chatbot':chatbot,'evaluation':evaluation,'profiles':FaceProfile.objects.count(),'embeddings':FaceEmbedding.objects.count(),'calibrated':FaceProfile.objects.filter(threshold__isnull=False).count(),'audits':dict(Counter(FaceAudit.objects.values_list('success',flat=True)))})
 
 @role_required('ADMIN','MANAGER')
 def forecast(request):
-    from .ai.availability import operational_forecast_metadata
-    meta,error=operational_forecast_metadata()
-    if not meta: return render(request,'admin/ai/forecast.html',{'admin_page':'ai-forecast','result':None,'summary':None,'error':error})
     from .ai.forecast_service import predict
+    from .ai.operational_forecast import operational_forecast
+    from .models import MenuItem
     error=''; result=None
-    try: result=predict(int(request.GET.get('days','7')))
+    operational = None
+    source = request.GET.get('source', 'real')
+    try:
+        days = int(request.GET.get('days','7'))
+        operational = operational_forecast(days, source, observations=True)
+        if not operational['series'] and 'source' not in request.GET:
+            result = predict(days)
     except (ValueError,FileNotFoundError) as exc: error=str(exc)
     summary=result['metadata']['series']['revenue'] if result else None
-    return render(request,'admin/ai/forecast.html',{'admin_page':'ai-forecast','result':result,'summary':summary,'error':error})
+    series = operational['series'] if operational else {}
+    quantities = {int(key[5:]): sum(point['predicted'] for point in points)
+                  for key, points in series.items() if key.startswith('menu_')}
+    dishes = sorted(((item.name, quantities[item.pk]) for item in MenuItem.objects.filter(pk__in=quantities)),
+                    key=lambda row: (-row[1], row[0]))
+    totals = {key: sum(row['predicted'] for row in series[key])
+              for key in ('order_count', 'portion_count', 'revenue', 'recorded_guests') if key in series}
+    return render(request,'admin/ai/forecast.html',{'admin_page':'ai-forecast','result':result,'summary':summary,'operational':operational,'chart':demand_chart(operational),'totals':totals,'dishes':dishes,'source':source,'error':error,'selected_days':request.GET.get('days','7') if request.GET.get('days','7') in ('7','14','30') else '7'})
 
 @role_required('ADMIN','MANAGER')
 def inventory(request):
-    from .ai.availability import operational_forecast_metadata
-    meta,error=operational_forecast_metadata()
-    if not meta: return render(request,'admin/ai/inventory.html',{'admin_page':'ai-inventory','rows':[],'error':error,'counts':{},'suppliers':Supplier.objects.filter(is_active=True)})
-    from .ai.forecast_service import predict
-    from .ai.inventory_ai_service import calculate
-    error=''; rows=[]; result=None
-    try:
-        days=int(request.GET.get('days','7')); safety=int(request.GET.get('safety','3')); increase=int(request.GET.get('increase','0'))
-        result=predict(days); rows=calculate(result,days=days,safety_days=safety,demand_increase=increase)
-    except (ValueError,FileNotFoundError) as exc: error=str(exc)
-    return render(request,'admin/ai/inventory.html',{'admin_page':'ai-inventory','rows':rows,'forecast_metadata':result['metadata'] if result else None,'error':error,'counts':dict(Counter(r['risk'] for r in rows)),'suppliers':Supplier.objects.filter(is_active=True)})
+    from .ai.inventory_ai_service import warehouse_forecast
+
+    def option(name, allowed, default):
+        value = request.GET.get(name, str(default))
+        return int(value) if value in {str(number) for number in allowed} else default
+
+    days = option('days', (7, 14, 30), 7)
+    safety = option('safety', (3, 5, 7), 3)
+    increase = option('increase', (0, 10, 20), 0)
+    rows, forecast, missing_recipes = warehouse_forecast(days=days, safety_days=safety, demand_increase=increase)
+    summary = {'total': len(rows), 'empty': sum(row['risk'] == 'EMPTY' for row in rows),
+               'soon': sum(row['risk'] in ('SOON', 'CRITICAL') for row in rows),
+               'low': sum(row['below_minimum'] for row in rows),
+               'purchase': sum(row['recommended_purchase'] > 0 for row in rows),
+               'unknown': sum(not row['covered'] for row in rows)}
+    selected = next((row for row in rows if str(row['ingredient'].pk) == request.GET.get('ingredient')), None)
+    chart = []
+    if selected:
+        chart = [{'day': index, 'stock': value} for index, value in enumerate(selected['remaining'])]
+    query = request.GET.copy()
+    query.pop('ingredient', None)
+    query.pop('source', None)
+    return render(request, 'admin/ai/inventory.html', {
+        'admin_page': 'ai-inventory', 'rows': rows, 'summary': summary,
+        'selected': selected, 'chart': chart, 'forecast': forecast, 'missing_recipes': missing_recipes,
+        'suppliers': Supplier.objects.filter(is_active=True), 'query': query.urlencode(),
+        'selected_days': str(days), 'selected_safety': str(safety), 'selected_increase': str(increase),
+        'source_ignored': request.GET.get('source') not in (None, '', 'real'),
+    })
+
 
 @role_required('ADMIN','MANAGER')
 @require_POST
 def supply_policy(request):
+    from django.urls import reverse
     from .rbac import has_capability
     if not has_capability(request.user,'customers.change_ingredient'): raise PermissionDenied
     try:
@@ -67,7 +104,7 @@ def supply_policy(request):
         policy=IngredientSupplyPolicy.objects.filter(ingredient=ingredient).first() or IngredientSupplyPolicy(ingredient=ingredient)
         policy.supplier=supplier; policy.lead_time_days=int(request.POST['lead']); policy.safety_days=int(request.POST['safety']); policy.full_clean(); policy.save()
     except (ValueError,KeyError,ValidationError) as exc: return JsonResponse({'error':str(exc)},status=400)
-    return redirect('ai_inventory')
+    return redirect(f'{reverse("ai_inventory")}?ingredient={ingredient.pk}#ingredient-detail')
 
 @role_required('ADMIN','MANAGER')
 def faces(request):
@@ -121,7 +158,10 @@ def face_quality(request):
     else: require_management(request.user)
     try:
         _,quality,_=engine().process(payload(request).get('frame'))
-    except (ValueError,ValidationError) as exc: return JsonResponse({'error':str(exc)},status=400)
+    except ValidationError as exc:
+        return JsonResponse({'error':' '.join(exc.messages)},status=400)
+    except ValueError as exc:
+        return JsonResponse({'error':str(exc)},status=400)
     return JsonResponse({'accepted':True,'quality':quality})
 
 @role_required('ADMIN','MANAGER')
@@ -142,7 +182,9 @@ def face_attendance(request):
     from .attendance_status import attendance_context
     state=attendance_context(request.user)
     config=public_config(); config['require_liveness']=settings.FACEID_REQUIRE_LIVENESS
-    return render(request,'customer/ai/face_attendance.html',{**state,'attendance_config':config,'require_liveness':settings.FACEID_REQUIRE_LIVENESS})
+    response=render(request,'customer/ai/face_attendance.html',{**state,'attendance_config':config,'require_liveness':settings.FACEID_REQUIRE_LIVENESS})
+    response['Cache-Control']='no-store, private'
+    return response
 
 @face_api
 
@@ -162,12 +204,43 @@ def verify(request):
 def chat_page(request):
     return render(request,'customer/ai/chat.html',{})
 
+
+def chat_dishes(ids, reasons=None):
+    from django.urls import reverse
+    from .ai.chatbot.tool_registry import active_menu
+    from .menu_service import serialize_item
+
+    from .ai.hybrid_service import stock_capacity
+    items = active_menu().prefetch_related('recipe_lines__ingredient').in_bulk(ids)
+    cards = []
+    for pk in ids:
+        if pk in items:
+            item = items[pk]
+            capacity = stock_capacity(item)
+            if capacity == 0:
+                continue
+            data = serialize_item(item)
+            cards.append({key: data[key] for key in ('id','name','image','price_display','description')} | {
+                'url': reverse('customer_food_detail', args=[pk]),
+                'add_url': reverse('update_cart', args=[pk]),
+                'stock_label': 'Chưa xác minh tồn kho' if capacity is None else f'Tồn theo công thức: {capacity} phần',
+                'reason': (reasons or {}).get(pk, ''),
+            })
+    return cards
+
+
 @require_GET
 def chat_history(request):
     user=request.user if request.user.is_authenticated else None
     conversation=AIConversation.objects.filter(session_key=request.session.session_key or '',user=user).order_by('-pk').first()
     rows=list(conversation.messages.order_by('-pk')[:30]) if conversation else []
-    response=JsonResponse({'messages':[{'question':row.question,'answer':row.answer,'created_at':row.created_at.isoformat()} for row in reversed(rows)]})
+    results = []
+    for row in reversed(rows):
+        ids = [source['source_id'] for source in row.sources if source.get('source_type') == 'MENU_ITEM'
+               and isinstance(source.get('source_id'), int)] if row.intent in ('MENU_SEARCH','MENU_RECOMMENDATION','MY_DISH_HISTORY') else []
+        results.append({'question': row.question, 'answer': row.answer,
+                        'created_at': row.created_at.isoformat(), 'dishes': chat_dishes(ids[:5]) if ids else []})
+    response=JsonResponse({'messages': results})
     response['Cache-Control']='no-store';response['Vary']='Cookie'
     return response
 
@@ -191,4 +264,6 @@ def chat_message(request):
             conversation.memory=memory; conversation.save(update_fields=['memory'])
             AIMessage.objects.create(conversation=conversation,question=data['message'],answer=result['answer'],intent=result['intent'],tool=result.get('tool',''),sources=result.get('sources',[]))
     except (ValueError,TypeError,ValidationError) as exc: return JsonResponse({'error':str(exc)},status=400)
+    if result['intent'] in ('MENU_SEARCH', 'MENU_RECOMMENDATION', 'MY_DISH_HISTORY'):
+        result['dishes'] = chat_dishes(result.get('menu_ids', [])[:5], result.pop('recommendation_reasons', None))
     return JsonResponse(result)

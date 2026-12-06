@@ -11,6 +11,9 @@ def respond(question,memory,request):
         if intent=='GREETING': result={'answer':'Bạn cần tìm món, kiểm tra đặt bàn hay xem đơn hàng?','tool':'','sources':[]}
         elif intent=='OUT_OF_SCOPE': result={'answer':OUT_OF_SCOPE,'tool':'input_guard','sources':[]}
         elif intent in TOOLS: result=call(intent,question,memory,request)
+        elif intent == 'UNKNOWN' and len(question.split()) < 2:
+            result = {'answer': 'Tôi chưa hiểu câu hỏi. Bạn muốn tìm món, đặt bàn hay tra cứu đơn hàng?',
+                      'tool': 'clarification', 'sources': []}
         else:
             from .rag_service import answer
             result=answer(question,intent)
