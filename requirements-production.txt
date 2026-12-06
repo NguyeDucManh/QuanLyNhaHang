@@ -1,3 +1,6 @@
 -r requirements.txt
 # Multiple ASGI processes/instances require CHANNEL_REDIS_URL.
 channels-redis>=4.2,<5
+
+# QR rendering uses the Pillow image backend.
+qrcode[pil]==8.2
