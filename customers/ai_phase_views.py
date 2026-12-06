@@ -19,17 +19,6 @@ def metadata(kind):
     except (ValueError,FileNotFoundError): return None
 
 
-def demand_chart(operational):
-    if not operational or not operational['series']:
-        return []
-    series = operational['series']
-    history = [{'date': row['date'], 'value': row['orders'], 'predicted': False}
-               for row in operational['history'][-7:]]
-    future = [{'date': date.fromisoformat(row['date']), 'value': row['predicted'], 'predicted': True}
-              for row in series['order_count']]
-    ceiling = max(row['value'] for row in history + future) or 1
-    return [{**row, 'height': round(row['value'] / ceiling * 100, 2)} for row in history + future]
-
 @role_required('ADMIN','MANAGER')
 def dashboard(request):
     recommendation=metadata('recommendation'); forecast=metadata('forecast'); chatbot=metadata('chatbot'); evaluation=metadata('evaluation')
@@ -37,27 +26,42 @@ def dashboard(request):
 
 @role_required('ADMIN','MANAGER')
 def forecast(request):
-    from .ai.forecast_service import predict
-    from .ai.operational_forecast import operational_forecast
+    from .ai.operational_forecast import demand_backtest, operational_forecast
     from .models import MenuItem
-    error=''; result=None
-    operational = None
+
     source = request.GET.get('source', 'real')
-    try:
-        days = int(request.GET.get('days','7'))
-        operational = operational_forecast(days, source, observations=True)
-        if not operational['series'] and 'source' not in request.GET:
-            result = predict(days)
-    except (ValueError,FileNotFoundError) as exc: error=str(exc)
-    summary=result['metadata']['series']['revenue'] if result else None
-    series = operational['series'] if operational else {}
-    quantities = {int(key[5:]): sum(point['predicted'] for point in points)
-                  for key, points in series.items() if key.startswith('menu_')}
-    dishes = sorted(((item.name, quantities[item.pk]) for item in MenuItem.objects.filter(pk__in=quantities)),
-                    key=lambda row: (-row[1], row[0]))
-    totals = {key: sum(row['predicted'] for row in series[key])
-              for key in ('order_count', 'portion_count', 'revenue', 'recorded_guests') if key in series}
-    return render(request,'admin/ai/forecast.html',{'admin_page':'ai-forecast','result':result,'summary':summary,'operational':operational,'chart':demand_chart(operational),'totals':totals,'dishes':dishes,'source':source,'error':error,'selected_days':request.GET.get('days','7') if request.GET.get('days','7') in ('7','14','30') else '7'})
+    if source not in ('real', 'demo', 'combined'):
+        source = 'real'
+    selected_days = request.GET.get('days', '7')
+    days = int(selected_days) if selected_days in ('7', '14', '30') else 7
+    report = operational_forecast(days, source, observations=True)
+    series = report['series']
+    daily = []
+    dishes = []
+    totals = {}
+    peak = None
+    if series:
+        for index, row in enumerate(series['order_count']):
+            daily.append({'date': date.fromisoformat(row['date']), 'orders': row['predicted'],
+                          'portions': series.get('portion_count', [{'predicted': 0}] * days)[index]['predicted'],
+                          'revenue': series['revenue'][index]['predicted']})
+        totals = {key: sum(row[key] for row in daily) for key in ('orders', 'portions', 'revenue')}
+        peak = max(daily, key=lambda row: (row['orders'], row['portions'], row['revenue']))
+        quantities = {int(key[5:]): points for key, points in series.items() if key.startswith('menu_')}
+        for item in MenuItem.objects.filter(pk__in=quantities).select_related('category'):
+            points = quantities[item.pk]
+            busiest = max(points, key=lambda point: point['predicted'])
+            dishes.append({'name': item.name, 'active': item.is_available and item.category.is_active,
+                           'total': sum(point['predicted'] for point in points),
+                           'peak': date.fromisoformat(busiest['date']), 'peak_quantity': busiest['predicted'],
+                           'daily': [point['predicted'] for point in points]})
+        dishes.sort(key=lambda dish: (-dish['total'], dish['name']))
+    return render(request, 'admin/ai/forecast.html', {
+        'admin_page': 'ai-forecast', 'operational': report, 'daily': daily, 'totals': totals,
+        'peak': peak, 'dishes': dishes, 'top_dishes': [dish for dish in dishes if dish['active']][:5],
+        'source': source, 'selected_days': str(days), 'metrics': demand_backtest(report.get('history', [])),
+    })
+
 
 @role_required('ADMIN','MANAGER')
 def inventory(request):

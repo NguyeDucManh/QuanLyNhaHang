@@ -1,0 +1,9 @@
+﻿.demand-dashboard .demand-heading { padding: 1.25rem; border-radius: 12px; background: #103b30; color: #fffdf2; }
+.demand-dashboard .demand-heading h1 { color: inherit; }
+.demand-dashboard .demand-heading p { color: #e9d8b4; }
+.demand-dashboard [data-demand-chart] { display: block; width: 100%; height: 240px; }
+.demand-dashboard .demand-table th { white-space: nowrap; }
+.demand-dashboard .demand-table tbody th { white-space: normal; min-width: 12rem; }
+.demand-dashboard .demand-table td { text-align: right; min-width: 4rem; }
+.demand-dashboard .v5-tile strong { overflow-wrap: anywhere; }
+.demand-dashboard details > summary { cursor: pointer; color: #124d3d; font-weight: 700; }

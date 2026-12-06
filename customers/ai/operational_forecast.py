@@ -67,6 +67,43 @@ def operational_forecast(days, source='real', *, observations=False):
         }
         predictions[key] = [{'date': day.isoformat(), 'predicted': by_weekday[day.weekday()]} for day in dates]
     return {**report, 'series': predictions, 'history_days': len(history), 'start': start, 'days': days,
-            'history': [{'date': day, 'orders': series['order_count'].get(day, 0)} for day in history],
+            'history': [{'date': day, 'orders': series['order_count'].get(day, 0),
+                         'revenue': series['revenue'].get(day, 0),
+                         'portions': series['portion_count'].get(day, 0)} for day in history],
             'orders_per_day': mean(float(series['order_count'].get(day, 0)) for day in history),
             'portions_per_day': mean(float(series['portion_count'].get(day, 0)) for day in history)}
+
+
+def demand_backtest(history):
+    """Compare on the last seven closed days, with no model artifact or future features."""
+    from math import sqrt
+
+    if len(history) < 21 or sum(row['orders'] > 0 for row in history[:-7]) < 3:
+        return []
+    train, test = history[:-7], history[-7:]
+    values = [float(row['revenue']) for row in test]
+    weekday = {i: mean(float(row['revenue']) for row in train if row['date'].weekday() == i)
+               for i in range(7)}
+    predictions = {'Trung bình theo thứ': [weekday[row['date'].weekday()] for row in test]}
+    if len(train) >= 49 and sum(row['orders'] > 0 for row in train) >= 28:
+        from sklearn.ensemble import RandomForestRegressor
+        from sklearn.linear_model import LinearRegression
+        from xgboost import XGBRegressor
+
+        def features(rows):
+            return [[int(row['date'].weekday() == i) for i in range(7)] for row in rows]
+
+        for name, model in (
+            ('Linear Regression', LinearRegression()),
+            ('Random Forest', RandomForestRegressor(n_estimators=48, min_samples_leaf=3, random_state=42, n_jobs=1)),
+            ('XGBoost', XGBRegressor(n_estimators=48, max_depth=2, random_state=42, n_jobs=1)),
+        ):
+            model.fit(features(train), [float(row['revenue']) for row in train])
+            predictions[name] = [max(0, float(value)) for value in model.predict(features(test))]
+    metrics = []
+    for name, estimated in predictions.items():
+        errors = [abs(actual - guess) for actual, guess in zip(values, estimated)]
+        percentage = [100 * error / actual for actual, error in zip(values, errors) if actual > 0]
+        metrics.append({'name': name, 'mae': mean(errors), 'rmse': sqrt(mean(error ** 2 for error in errors)),
+                        'mape': mean(percentage) if percentage else None, 'mape_samples': len(percentage)})
+    return metrics
