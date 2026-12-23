@@ -1,1 +1,17 @@
-{% extends 'index.html' %}{% block admin_content %}{% load static %}<link rel="stylesheet" href="{% static 'ui/membership.css' %}"><section class="membership-page"><h1>Chính sách hạng thành viên</h1><p>Phiên bản {{ revision }}. Tỷ lệ ưu đãi áp dụng theo hạng thành viên.</p><form method="post">{% csrf_token %}{% for tier, form in tier_forms %}<fieldset><legend>{{ tier }}</legend>{{ form.as_p }}</fieldset>{% endfor %}<button {% if not enabled %}disabled{% endif %}>Lưu chính sách và nhật ký</button></form><a href="{% url 'loyalty_management' %}">← Thành viên</a></section>{% endblock %}
+{% extends 'index.html' %}
+{% load static %}
+{% block admin_title %}Chính sách thành viên{% endblock %}
+{% block admin_content %}
+<link rel="stylesheet" href="{% static 'ui/membership.css' %}">
+<section class="membership-page">
+  <h1>Chính sách hạng thành viên</h1>
+  {% include 'admin/restaurant/_messages.html' %}
+  <p>Phiên bản {{ revision }}. Thứ tự xét hạng theo ngưỡng chi tiêu. Hạng cơ sở có ngưỡng 0 VND.</p>
+  <form method="post">{% csrf_token %}{{ formset.management_form }}{{ formset.non_form_errors }}
+    {% for form in formset %}<fieldset><legend>{% if forloop.last and form.empty_permitted %}Thêm hạng{% else %}Hạng {{ forloop.counter }}{% endif %}</legend>{{ form.as_p }}</fieldset>{% endfor %}
+    <div class="business-actions"><button class="view-button" name="action" value="preview">Xem trước số khách theo hạng</button><button class="primary-button" name="action" value="save"{% if not enabled %} disabled{% endif %}>Lưu chính sách</button></div>
+  </form>
+  {% if preview != None %}<section class="panel"><h2>Phân bố dự kiến</h2><ul>{% for name,count in preview %}<li>{{ name }} · {{ count }} khách</li>{% empty %}<li>Chưa có tài khoản thành viên để đối chiếu.</li>{% endfor %}</ul></section>{% endif %}
+  <a href="{% url 'loyalty_management' %}">← Thành viên</a>
+</section>
+{% endblock %}

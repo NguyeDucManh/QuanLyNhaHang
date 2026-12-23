@@ -1,0 +1,15 @@
+<div data-popup-content tabindex="-1">
+  <p><strong>{{ conversation.user.get_full_name|default:conversation.user.username }}</strong></p>
+  {% for entry in history_page %}
+  <article class="panel">
+    <time datetime="{{ entry.created_at|date:'c' }}">{{ entry.created_at|date:"d/m/Y H:i" }}</time>
+    <p><strong>Khách hàng</strong><br>{{ entry.question|linebreaksbr }}</p>
+    <p><strong>Trợ lý tự động</strong><br>{{ entry.answer|linebreaksbr }}</p>
+  </article>
+  {% empty %}<p>Chưa có câu hỏi trong kỳ đã chọn.</p>{% endfor %}
+  {% if history_page.has_other_pages %}<nav class="business-actions" aria-label="Phân trang hội thoại">
+    {% if history_page.has_previous %}<a data-popup-page href="{% querystring history_page=history_page.previous_page_number %}">Trang trước</a>{% endif %}
+    <span>{{ history_page.number }}/{{ history_page.paginator.num_pages }}</span>
+    {% if history_page.has_next %}<a data-popup-page href="{% querystring history_page=history_page.next_page_number %}">Trang sau</a>{% endif %}
+  </nav>{% endif %}
+</div>

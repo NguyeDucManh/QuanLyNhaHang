@@ -1,7 +1,21 @@
-﻿{% load static %}
-<div class="control-center" data-dashboard-structure="server-rendered" data-control-center data-endpoint="{% url 'admin_home' %}?control_data=1">
-<header class="cc-hero"><div><div class="cc-eyebrow">SMART RESTAURANT <span>OPERATIONS / AI</span></div><h1>Trung tâm điều hành<span>Thông minh hơn. Gần khách hơn.</span></h1><p>Một góc nhìn xuyên suốt hoạt động nhà hàng, từ bàn ăn đến dữ liệu.</p></div><div class="cc-hero-meta"><span class="cc-live" data-connection role="status">Đang kết nối</span><strong>{{ control_center.date }}</strong><button type="button" data-refresh>Làm mới dữ liệu ↻</button><small>PostgreSQL · Trạng thái thực tế</small></div></header>
+{% load static %}
+<div class="control-center" data-dashboard-structure="server-rendered" data-control-center data-endpoint="{% url 'admin_home' %}?control_data=1&amp;period={{ control_center.period.selected }}{% if control_center.period.selected == "day" %}&amp;report_date={{ control_center.period.first }}{% elif control_center.period.selected == "custom" %}&amp;from={{ control_center.period.first }}&amp;to={{ control_center.period.last }}{% endif %}">
+<header class="cc-hero"><div><div class="cc-eyebrow">SMART RESTAURANT <span>ĐIỀU HÀNH</span></div><h1>Trung tâm điều hành<span>Thông minh hơn. Gần khách hơn.</span></h1><p>Một góc nhìn xuyên suốt hoạt động nhà hàng, từ bàn ăn đến dữ liệu.</p></div><div class="cc-hero-meta"><span class="cc-live" data-connection role="status">Đang kết nối</span><strong>{{ control_center.date }}</strong><button type="button" data-refresh>Làm mới dữ liệu ↻</button><small>PostgreSQL · Trạng thái thực tế</small></div></header>
 <div class="cc-toolbar"><span><i></i> TỔNG QUAN VẬN HÀNH</span><p data-update-time aria-live="polite">Đang hiển thị dữ liệu lúc tải trang</p></div>
+<form class="resource-search panel cc-period-form" method="get" id="report-period">
+  <label>Kỳ thống kê <select name="period">{% for value,label in control_center.period.choices %}<option value="{{ value }}"{% if value == control_center.period.selected %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+  {% for key, label, value, display in control_center.period.date_fields %}
+  <label class="cc-period-date" data-period-field="{{ key }}"{% if key == 'report_date' and control_center.period.selected != 'day' or key != 'report_date' and control_center.period.selected != 'custom' %} hidden{% endif %}>
+    {{ label }}
+    <span class="cc-date-picker">
+      <span data-date-display aria-hidden="true">{{ display }}</span>
+      <input type="date" name="{{ key }}" value="{{ value }}" max="{{ control_center.period.today }}" aria-label="{{ label }}"{% if key == 'report_date' and control_center.period.selected != 'day' or key != 'report_date' and control_center.period.selected != 'custom' %} disabled{% endif %}>
+    </span>
+  </label>
+  {% endfor %}
+  <button class="view-button">Áp dụng</button>
+</form>
+{% if control_center.period.invalid %}<p role="status">Khoảng tùy chọn không hợp lệ. Đang hiển thị hôm nay.</p>{% endif %}
 <div data-control-content>{% include 'admin/dashboard/control_content.html' %}</div>
 <footer class="cc-footer">SMART RESTAURANT <span>Dữ liệu thật · Phân quyền theo tài khoản · Không tự động thực hiện giao dịch</span></footer>
 </div>

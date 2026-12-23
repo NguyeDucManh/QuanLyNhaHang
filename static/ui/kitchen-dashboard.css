@@ -1,0 +1,23 @@
+﻿.kitchen-dashboard .kitchen-dashboard-totals,
+.kitchen-dashboard .staff-kitchen-board { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.65rem; }
+.kitchen-dashboard .kitchen-dashboard-totals { margin:.65rem 0; }
+.kitchen-dashboard :is(.kitchen-dashboard-totals > div,.staff-kitchen-column) { padding:.65rem; border:1px solid var(--kitchen-edge); border-radius:.65rem; background:var(--kitchen-bg); color:var(--kitchen-ink); min-width:0; }
+.kitchen-dashboard .queued { --kitchen-bg:#fff2d5; --kitchen-edge:#d8b977; --kitchen-ink:#684600; }
+.kitchen-dashboard .ready { --kitchen-bg:#e3f1e8; --kitchen-edge:#95baa4; --kitchen-ink:#1d593a; }
+.kitchen-dashboard .served { --kitchen-bg:#e6effa; --kitchen-edge:#9ab5d4; --kitchen-ink:#254f7c; }
+.kitchen-dashboard .kitchen-dashboard-totals strong { display:block; font-size:1.35rem; line-height:1.3; }
+.kitchen-dashboard .staff-kitchen-column { height:auto; max-height:65vh; overflow:auto; }
+.kitchen-dashboard .staff-kitchen-column:only-child { grid-column:1/-1; }
+.kitchen-dashboard .staff-kitchen-column > h2 { color:inherit; margin:0 0 .5rem; display:flex; justify-content:space-between; gap:.3rem; align-items:baseline; }
+.kitchen-dashboard .staff-kitchen-column > h2 small { font-size:.75rem; font-weight:500; }
+.kitchen-dashboard .staff-kitchen-column .kitchen-card { display:grid; gap:.35rem; padding:.65rem; background:#fff; color:#20382f; border-radius:.55rem; margin:0 0 .5rem; }
+.kitchen-dashboard .kitchen-card-heading { display:flex; flex-wrap:wrap; justify-content:space-between; gap:.25rem .5rem; }
+.kitchen-dashboard .kitchen-card h3,.kitchen-dashboard .kitchen-card p,.kitchen-dashboard .kitchen-card form { margin:0; }
+.kitchen-dashboard .kitchen-card small { color:#435d51; }
+.kitchen-dashboard .kitchen-card .kitchen-finish { width:100%; color:#fff; background:#155548; }
+.kitchen-dashboard .kitchen-card .kitchen-finish:hover { color:#fff; background:#104438; }
+.kitchen-dashboard .kitchen-column-empty { margin:.35rem 0; }
+@media (max-width:720px) {
+  .kitchen-dashboard .staff-kitchen-board { grid-template-columns:minmax(0,1fr); }
+  .kitchen-dashboard .staff-kitchen-column { max-height:unset; }
+}

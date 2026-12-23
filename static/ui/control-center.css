@@ -6,3 +6,26 @@
 @media(min-width:1600px){.cc-hero{padding:38px 40px}.cc-card{padding:26px}.cc-chart{height:250px}.cc-kpi{padding:24px}}
 @media(max-width:1100px){.cc-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.cc-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.cc-wide{grid-column:span 2}.cc-hero{padding:26px}.cc-hero-meta{min-width:180px}.cc-eyebrow{flex-wrap:wrap;gap:8px}.cc-hero h1 span{font-size:18px}.cc-card>header{flex-wrap:wrap}.cc-card>header a{padding:0}}
 @media(max-width:600px){.control-center{padding:0 0 20px}.cc-hero{padding:23px 19px;border-radius:14px;display:block}.cc-eyebrow{font-size:10px;letter-spacing:.1em;margin-bottom:16px}.cc-eyebrow span{font-size:9px}.control-center .cc-hero h1{font-size:29px}.cc-hero h1 span{font-size:17px;margin-top:8px}.cc-hero p{font-size:12px;line-height:1.7;margin-top:13px}.cc-hero-meta{align-items:flex-start;flex-direction:row;min-width:0;flex-wrap:wrap;margin-top:20px;gap:12px;justify-content:flex-start}.cc-hero-meta>strong{font-size:16px}.cc-hero-meta small{width:100%;font-size:11px}.cc-live{font-size:10px;padding:3px 7px}.cc-hero-meta button{font-size:11px;min-height:32px}.cc-toolbar{align-items:flex-start;flex-direction:column;gap:5px;margin:20px 2px 13px}.cc-toolbar p{font-size:11px}.cc-kpis{gap:10px;margin-bottom:14px}.cc-kpi{padding:16px 12px;min-height:142px;border-radius:11px}.cc-kpi p{font-size:11px;line-height:1.5;padding-right:23px;min-height:33px}.cc-kpi>strong{font-size:21px;margin:12px 0 7px}.cc-kpi em{font-size:11px}.cc-kpi small{font-size:10px;line-height:1.5}.cc-kpi-icon{right:10px;top:13px;width:23px;height:23px;font-size:14px}.cc-grid{grid-template-columns:minmax(0,1fr);gap:14px}.cc-wide{grid-column:auto}.cc-card{padding:18px 15px;border-radius:12px}.control-center h2{font-size:17px}.cc-overline{font-size:9px}.cc-chart{height:190px;min-height:170px}.cc-card>header{gap:9px;margin-bottom:14px}.cc-card>header a{font-size:11px}.cc-hint{font-size:11px}.cc-ai-empty{padding:20px 14px}.cc-ai-empty strong{font-size:14px}.cc-booking-monitor{margin-top:14px}.cc-booking-monitor table{min-width:900px}.cc-footer{flex-direction:column;gap:7px;font-size:9px}.cc-payment-count strong{font-size:26px}}
+
+.cc-period-form [hidden] { display: none !important; }
+.cc-date-picker {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 42px;
+  padding: 0 42px 0 12px;
+  border: 1px solid #dce5db;
+  border-radius: 8px;
+  background: #fff;
+  color: #17382e;
+}
+.cc-date-picker::after { content: "▾"; position: absolute; right: 14px; pointer-events: none; }
+.cc-date-picker:focus-within { outline: 2px solid #287557; outline-offset: 2px; }
+.cc-date-picker > input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}

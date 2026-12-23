@@ -1,0 +1,103 @@
+<script>
+(() => {
+  if (!/iPhone|iPod/i.test(navigator.userAgent) ||
+      !/^[a-z0-9-]+\.ngrok-free\.(dev|app)$/.test(location.hostname) ||
+      location.protocol !== 'https:') return;
+
+  const failedScripts = new Set();
+  const objectUrls = new Map();
+  const attempted = new WeakSet();
+
+  function staticUrl(value, base = location.href) {
+    if (!value) return null;
+    try {
+      const url = new URL(value, base);
+      return url.origin === location.origin && url.pathname.startsWith('/static/') ? url : null;
+    } catch { return null; }
+  }
+
+  async function getAsset(url, mime) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const result = await fetch(url, {
+        credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+        headers: {'ngrok-skip-browser-warning': '1'}, signal: controller.signal,
+      });
+      if (!result.ok || !mime.test(result.headers.get('content-type') || '')) throw new Error('Invalid static response');
+      return await result.blob();
+    } finally { clearTimeout(timer); }
+  }
+
+  function mediaUrl(url, mime) {
+    if (!objectUrls.has(url.href)) {
+      objectUrls.set(url.href, getAsset(url, mime).then(blob => URL.createObjectURL(blob)));
+    }
+    return objectUrls.get(url.href);
+  }
+
+  async function recoverStyle(element, url) {
+    let css = await (await getAsset(url, /^text\/css\b/i)).text();
+    const resources = new Map();
+    for (const match of css.matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi)) {
+      const resource = staticUrl(match[2].trim(), url);
+      if (!resource) continue;
+      const font = /\.(?:woff2?|ttf|otf)$/i.test(resource.pathname);
+      const image = /\.(?:png|jpe?g|webp|gif|svg|avif)$/i.test(resource.pathname);
+      resources.set(match[0], font || image
+        ? mediaUrl(resource, font ? /^(?:font\/|application\/(?:font|octet-stream|x-font))/i : /^image\//i)
+            .catch(() => resource.href)
+        : Promise.resolve(resource.href));
+    }
+    const style = document.createElement('style');
+    style.media = element.media || 'all';
+    // Insert in the original cascade position before recovering fonts and backgrounds.
+    style.textContent = css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (original, quote, value) => {
+      const resource = staticUrl(value.trim(), url);
+      return resource ? 'url("' + resource.href + '")' : original;
+    });
+    element.replaceWith(style);
+    const replacements = new Map(await Promise.all([...resources].map(async ([key, value]) => [key, await value])));
+    style.textContent = css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi,
+      original => replacements.has(original) ? 'url("' + replacements.get(original) + '")' : original);
+  }
+
+  window.addEventListener('error', event => {
+    const element = event.target;
+    if (!(element instanceof Element) || attempted.has(element)) return;
+    const url = staticUrl(element.currentSrc || element.src || element.href);
+    if (!url) return;
+    if (element instanceof HTMLLinkElement && element.rel === 'stylesheet') {
+      attempted.add(element);
+      recoverStyle(element, url).catch(() => {});
+    } else if (element instanceof HTMLImageElement) {
+      attempted.add(element);
+      mediaUrl(url, /^image\//i).then(src => {
+        if (staticUrl(element.currentSrc || element.src)?.href !== url.href) return;
+        element.removeAttribute('srcset');
+        element.src = src;
+      }).catch(() => {});
+    } else if (element instanceof HTMLScriptElement && element.defer) {
+      attempted.add(element);
+      failedScripts.add(element);
+    }
+  }, true);
+
+  document.addEventListener('DOMContentLoaded', async () => {
+    const scripts = [...document.querySelectorAll('script[defer][src]')].filter(item => failedScripts.has(item));
+    const pending = scripts.map(item => getAsset(staticUrl(item.src), /^(?:text|application)\/javascript\b/i).catch(() => null));
+    for (const result of pending) {
+      const blob = await result;
+      if (!blob) continue;
+      const tag = document.createElement('script');
+      tag.src = URL.createObjectURL(blob);
+      await new Promise(resolve => {
+        const complete = () => { URL.revokeObjectURL(tag.src); resolve(); };
+        tag.onload = complete;
+        tag.onerror = complete;
+        document.body.append(tag);
+      });
+    }
+  });
+})();
+</script>

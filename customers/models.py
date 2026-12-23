@@ -1,3 +1,5 @@
+from decimal import Decimal
+from django.core.validators import MinValueValidator
 from django.conf import settings
 from django.db import models
 from django.core.exceptions import ValidationError
@@ -18,11 +20,29 @@ class Booking(models.Model):
         PENDING_DEPOSIT = 'PENDING_DEPOSIT', 'Chờ thanh toán tiền cọc'
 
     table = models.ForeignKey('RestaurantTable', on_delete=models.PROTECT, null=True, blank=True, related_name='bookings', verbose_name='Bàn')
+    additional_tables = models.ManyToManyField('RestaurantTable', blank=True, related_name='group_bookings')
+
+    def table_ids(self):
+        if not self.table_id:
+            return []
+        return [self.table_id, *(table.pk for table in self.additional_tables.all())]
+
+    @property
+    def table_codes(self):
+        if not self.table_id:
+            return ''
+        return ', '.join([self.table.code, *(table.code for table in self.additional_tables.all())])
+
+    @property
+    def table_capacity(self):
+        if not self.table_id:
+            return 0
+        return self.table.capacity + sum(table.capacity for table in self.additional_tables.all())
     status = models.CharField('Trạng thái', max_length=16, choices=Status.choices, default=Status.PENDING)
     start_time = models.DateTimeField('Bắt đầu', null=True, blank=True)
     end_time = models.DateTimeField('Kết thúc', null=True, blank=True)
     food_subtotal = models.DecimalField('Tạm tính món đặt trước', max_digits=14, decimal_places=2, default=0, editable=False)
-    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, null=True, blank=True)
     name = models.CharField("Họ tên", max_length=100)
     phone = models.CharField("Số điện thoại", max_length=20)
     date = models.DateField("Ngày đặt")
@@ -197,7 +217,21 @@ class Supplier(models.Model):
         constraints = [models.CheckConstraint(condition=models.Q(code__regex=r'\S', name__regex=r'\S'), name='supplier_nonblank')]
 
     def __str__(self):
-        return f'{self.code} · {self.name}'
+        return f'{self.code} · {self.display_name}'
+
+    @property
+    def display_name(self):
+        labels = {
+            'DEMO-NCC004': 'Nhà cung cấp hải sản đông lạnh',
+            'DEMO-NCC005': 'Nhà cung cấp thịt và gia cầm',
+            'DEMO-NCC006': 'Nhà cung cấp rau củ hữu cơ',
+            'DEMO-NCC007': 'Nhà cung cấp gia vị và thực phẩm khô',
+            'DEMO-NCC008': 'Nhà cung cấp nguyên liệu làm bánh',
+        }
+        label = labels.get(self.code)
+        if label and self.name == label.replace("Nhà cung cấp", "Nguồn", 1):
+            return label
+        return self.name
 
 
 class Ingredient(models.Model):
@@ -213,6 +247,7 @@ class Ingredient(models.Model):
     name = models.CharField('Tên nguyên liệu', max_length=150)
     unit = models.CharField('Đơn vị', max_length=10, choices=Unit.choices)
     current_stock = models.DecimalField('Tồn hiện tại', max_digits=14, decimal_places=3, default=0, editable=False)
+    default_purchase_price = models.DecimalField('Đơn giá nhập mặc định', max_digits=12, decimal_places=2, null=True, blank=True, validators=[MinValueValidator(Decimal('0.01'))])
     minimum_stock = models.DecimalField('Tồn tối thiểu', max_digits=14, decimal_places=3, default=0)
     is_active = models.BooleanField('Hoạt động', default=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -230,6 +265,20 @@ class Ingredient(models.Model):
         return f'{self.code} · {self.name} ({self.get_unit_display()})'
 
 
+class DemoIngredientCost(models.Model):
+    """Planning price for LOCAL demonstrations, independent of procurement."""
+
+    ingredient = models.OneToOneField(Ingredient, on_delete=models.CASCADE, related_name='demo_cost')
+    unit = models.CharField(max_length=10, choices=Ingredient.Unit.choices)
+    unit_price = models.DecimalField(max_digits=12, decimal_places=2)
+    reference_url = models.URLField(max_length=400)
+    basis = models.CharField(max_length=300)
+    observed_on = models.DateField()
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=models.Q(unit_price__gt=0), name='demo_ingredient_cost_positive')]
+
+
 class RecipeIngredient(models.Model):
     menu_item = models.ForeignKey(MenuItem, on_delete=models.PROTECT, related_name='recipe_lines', verbose_name='Món')
     ingredient = models.ForeignKey(Ingredient, on_delete=models.PROTECT, verbose_name='Nguyên liệu')
@@ -245,6 +294,7 @@ class RecipeIngredient(models.Model):
 
 class Order(models.Model):
     DEMO_TRANSACTION_PREFIX = '[DEMO customer transactions '
+    FORECAST_RESEARCH_MARKER = '[DEMO customer transactions forecast-90d-v1]'
 
     @property
     def display_number(self):
@@ -317,6 +367,7 @@ class TableServiceRequest(models.Model):
 class TableOrderSubmission(models.Model):
     request_key = models.UUIDField(primary_key=True, editable=False)
     order = models.ForeignKey(Order, on_delete=models.PROTECT, related_name='table_qr_submissions')
+    table = models.ForeignKey(RestaurantTable, null=True, blank=True, on_delete=models.PROTECT)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -368,10 +419,14 @@ class OrderItem(models.Model):
                 models.Q(kitchen_status='DRAFT',queued_at__isnull=True,preparing_at__isnull=True,ready_at__isnull=True)
                 | models.Q(kitchen_status='QUEUED',queued_at__isnull=False,preparing_at__isnull=True,ready_at__isnull=True)
                 | models.Q(kitchen_status='PREPARING',queued_at__isnull=False,preparing_at__isnull=False,ready_at__isnull=True)
-                | models.Q(kitchen_status='READY',queued_at__isnull=False,preparing_at__isnull=False,ready_at__isnull=False)
+                | models.Q(kitchen_status='READY',queued_at__isnull=False,ready_at__isnull=False)
                 | models.Q(kitchen_status='CANCELLED',preparing_at__isnull=True,ready_at__isnull=True)
             ),name='orderitem_kitchen_state_valid'),
-            models.CheckConstraint(condition=(models.Q(preparing_at__isnull=True)|models.Q(preparing_at__gte=models.F('queued_at')))&(models.Q(ready_at__isnull=True)|models.Q(ready_at__gte=models.F('preparing_at'))),name='orderitem_kitchen_times_valid'),
+            models.CheckConstraint(condition=(
+                (models.Q(preparing_at__isnull=True) | models.Q(preparing_at__gte=models.F('queued_at')))
+                & (models.Q(ready_at__isnull=True) | models.Q(ready_at__gte=models.F('queued_at')))
+                & (models.Q(ready_at__isnull=True) | models.Q(preparing_at__isnull=True) | models.Q(ready_at__gte=models.F('preparing_at')))
+            ), name='orderitem_kitchen_times_valid'),
               models.CheckConstraint(condition=(
                   models.Q(inventory_status='NOT_PROCESSED',inventory_processed_at__isnull=True)&~models.Q(kitchen_status='READY')
                   |models.Q(inventory_status__in=['DEDUCTED','NO_RECIPE'],inventory_processed_at__isnull=False,kitchen_status='READY')
@@ -462,6 +517,12 @@ class StockDocument(models.Model):
         constraints = [models.CheckConstraint(condition=(models.Q(status='DRAFT',confirmed_at__isnull=True)|models.Q(status='CONFIRMED',confirmed_at__isnull=False)), name='%(class)s_state_valid')]
 
 
+    @property
+    def display_code(self):
+        prefix = 'NK' if isinstance(self, StockReceipt) else 'XK'
+        return f'{prefix}-{self.pk:06d}'
+
+
 class StockReceipt(StockDocument):
     supplier = models.ForeignKey(Supplier, on_delete=models.PROTECT, verbose_name='Nhà cung cấp')
 
@@ -498,6 +559,7 @@ class StockMovement(models.Model):
         IMPORT = 'IMPORT', 'Nhập kho'
         EXPORT = 'EXPORT', 'Xuất kho'
         ORDER_USAGE = 'ORDER_USAGE', 'Dùng cho đơn hàng'
+        COUNT = 'COUNT', 'Điều chỉnh kiểm kê'
 
     ingredient = models.ForeignKey(Ingredient, on_delete=models.PROTECT)
     movement_type = models.CharField(max_length=12, choices=Type.choices)
@@ -514,6 +576,8 @@ class StockMovement(models.Model):
 
     @property
     def reference_type(self):
+        if self.movement_type == self.Type.COUNT:
+            return 'STOCK_COUNT'
         return 'STOCK_RECEIPT' if self.receipt_id else 'STOCK_ISSUE' if self.issue_id else 'ORDER_ITEM' if self.order_item_id else 'ORDER_LEGACY'
 
     @property
@@ -525,7 +589,11 @@ class StockMovement(models.Model):
         indexes = [models.Index(fields=['ingredient','created_at'], name='movement_ingredient_date_idx')]
         constraints = [
             models.CheckConstraint(condition=models.Q(quantity__gt=0,stock_before__gte=0,stock_after__gte=0), name='movement_nonnegative'),
-            models.CheckConstraint(condition=(models.Q(movement_type='IMPORT',receipt__isnull=False,issue__isnull=True,order__isnull=True,stock_after=models.F('stock_before')+models.F('quantity'))|models.Q(movement_type='EXPORT',receipt__isnull=True,issue__isnull=False,order__isnull=True,stock_after=models.F('stock_before')-models.F('quantity'))|models.Q(movement_type='ORDER_USAGE',receipt__isnull=True,issue__isnull=True,order__isnull=False,stock_after=models.F('stock_before')-models.F('quantity'))), name='movement_reference_balance_valid'),
+            models.CheckConstraint(condition=(models.Q(movement_type='IMPORT',receipt__isnull=False,issue__isnull=True,order__isnull=True,stock_after=models.F('stock_before')+models.F('quantity'))|models.Q(movement_type='EXPORT',receipt__isnull=True,issue__isnull=False,order__isnull=True,stock_after=models.F('stock_before')-models.F('quantity'))|models.Q(movement_type='ORDER_USAGE',receipt__isnull=True,issue__isnull=True,order__isnull=False,stock_after=models.F('stock_before')-models.F('quantity'))|
+                (models.Q(movement_type='COUNT',receipt__isnull=True,issue__isnull=True,order__isnull=True,order_item__isnull=True) &
+                 (models.Q(stock_after=models.F('stock_before')+models.F('quantity')) |
+                  models.Q(stock_after=models.F('stock_before')-models.F('quantity'))))), name='movement_reference_balance_valid'),
+            models.UniqueConstraint(fields=['reference'], condition=models.Q(movement_type='COUNT'), name='movement_count_once'),
             models.UniqueConstraint(fields=['ingredient','receipt'],condition=models.Q(receipt__isnull=False),name='movement_receipt_once'),
             models.UniqueConstraint(fields=['ingredient','issue'],condition=models.Q(issue__isnull=False),name='movement_issue_once'),
             models.UniqueConstraint(fields=['ingredient','order'],condition=models.Q(order__isnull=False,order_item__isnull=True),name='movement_order_once'),
@@ -542,6 +610,3 @@ from .table_assignment_models import TableServiceAssignment
 
 from .recipe_reference_models import RecipeReference
 from .membership_models import InvoiceRefund, MembershipDiscount, MembershipPolicy
-
-from .table_session_models import TableSession
-from .roster_models import RosterWeek, RosterShiftRegistration

@@ -11,7 +11,7 @@
   <dl class="deposit-success-info">
     <div><dt>Mã đặt bàn</dt><dd>#{{ booking.pk }}</dd></div>
     <div><dt>Tên khách hàng</dt><dd>{{ booking.name }}</dd></div>
-    <div><dt>Bàn / Khu vực</dt><dd>{{ booking.table.code }} · {{ booking.table.area.name }}</dd></div>
+    <div><dt>Bàn / Khu vực</dt><dd>{{ booking.table_codes }} · {{ booking.table.area.name }}</dd></div>
     <div><dt>Ngày giờ</dt><dd>{{ booking.date|date:'d/m/Y' }} · {{ booking.time|time:'H:i' }}</dd></div>
     <div><dt>Số khách</dt><dd>{{ booking.guests }}</dd></div>
     <div><dt>Tiền cọc</dt><dd>{{ deposit.amount|money }} · Đã thanh toán</dd></div>

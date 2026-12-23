@@ -1,0 +1,24 @@
+{% extends management_base %}
+{% block admin_title %}{{ title }}{% endblock %}
+{% block admin_content %}
+<section class="panel">
+<h1>{{ title }}</h1>
+<form method="post" id="receipt-entry">
+{% csrf_token %}{{ form.non_field_errors }}{{ form.request_key }}
+<div class="business-line">
+{% for field in form.visible_fields %}{% if field.name != 'note' %}<div class="resource-field">{{ field.label_tag }}{{ field }}{{ field.errors }}</div>{% endif %}{% endfor %}
+</div>
+<div class="resource-field">{{ form.note.label_tag }}{{ form.note }}{{ form.note.errors }}</div>
+<h2>Chi tiết nguyên liệu</h2>
+{{ lines.management_form }}{{ lines.non_form_errors }}
+<div class="table-scroll"><table class="stock-receipt-lines">
+<thead><tr><th>STT</th><th>Nguyên liệu</th><th>Đơn vị</th><th>Số lượng</th><th>Đơn giá</th><th>Thành tiền</th><th>Thao tác</th></tr></thead>
+<tbody id="receipt-lines">{% for line in lines %}{% include 'admin/business/receipt-row.html' %}{% endfor %}</tbody>
+<tfoot><tr><th colspan="5">Tổng tiền</th><td data-receipt-total>0 VND</td><td></td></tr></tfoot>
+</table></div>
+<template id="receipt-empty">{% include 'admin/business/receipt-row.html' with line=lines.empty_form %}</template>
+<div class="business-actions"><button type="button" class="view-button" data-receipt-add>Thêm dòng</button><button class="primary-button">Lưu phiếu</button><a class="view-button" href="{% url 'admin_stock_list' 'receipt' %}">Quay lại</a></div>
+</form>
+</section>
+{{ catalog|json_script:"receipt-catalog" }}
+{% endblock %}

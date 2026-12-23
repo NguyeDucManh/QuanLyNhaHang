@@ -1,5 +1,6 @@
 """Additive membership policy/snapshots. Existing invoices and points stay intact."""
 from decimal import Decimal, InvalidOperation
+import re
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
@@ -24,18 +25,25 @@ class MembershipPolicy(models.Model):
     def clean(self):
         super().clean()
         try:
-            if not isinstance(self.tiers, list) or [x['tier'] for x in self.tiers] != ['MEMBER', 'SILVER', 'GOLD', 'VIP']:
+            if not isinstance(self.tiers, list) or not 1 <= len(self.tiers) <= 20:
+                raise ValueError
+            codes = [row['tier'] for row in self.tiers]
+            if len(set(codes)) != len(codes) or any(not re.fullmatch(r'[A-Z][A-Z0-9_]{0,11}', code) for code in codes):
                 raise ValueError
             minimums = [Decimal(str(row['minimum'])) for row in self.tiers]
             rates = [Decimal(str(row['percent'])) for row in self.tiers]
-            if any(not x.is_finite() for x in minimums+rates) or minimums[0] != 0:
+            earn_rates = [Decimal(str(row.get('points_multiplier', '1'))) for row in self.tiers]
+            if any(not x.is_finite() for x in minimums+rates+earn_rates) or minimums[0] != 0 or not self.tiers[0].get('active',True):
+                raise ValueError
+            if any(not 0 <= rate <= 10 for rate in earn_rates):
                 raise ValueError
             if any(a >= b for a, b in zip(minimums, minimums[1:])) or any(x>Decimal('999999999999.99') for x in minimums) or any(not 0 <= x <= 100 for x in rates):
                 raise ValueError
-            if any(len(str(row.get('benefits', ''))) > 2000 for row in self.tiers):
+            if any(len(str(row.get('benefits', ''))) > 2000 or len(str(row.get('name', ''))) > 60
+                   or not isinstance(row.get('active', True), bool) for row in self.tiers):
                 raise ValueError
         except (KeyError, TypeError, ValueError, InvalidOperation):
-            raise ValidationError('Cần đủ MEMBER/SILVER/GOLD/VIP, ngưỡng tăng dần từ 0 và ưu đãi trong khoảng 0–100%.')
+            raise ValidationError('Mã hạng phải duy nhất. Xếp hạng theo ngưỡng tăng dần từ 0; hạng cơ sở phải hoạt động. Ưu đãi từ 0 đến 100%.')
 
 
 class MembershipDiscount(models.Model):

@@ -1,0 +1,15 @@
+{% load money %}
+<dialog {% if legacy_open %}open {% endif %}class="management-popup compact" id="stock-detail-{{ row.ingredient.pk }}" aria-labelledby="stock-title-{{ row.ingredient.pk }}">
+  <header><h2 id="stock-title-{{ row.ingredient.pk }}">{{ row.ingredient.name }}</h2>
+    <form method="dialog"><button class="view-button" data-action-tone="cancel">Đóng</button></form>
+  </header>
+  <dl>
+    <dt>Trạng thái</dt><dd>{{ row.stock_label }}</dd>
+    <dt>Đề xuất nhập</dt>
+    <dd>{% if row.estimated_purchase_cost != None %}<p>Chi phí nhập dự kiến {{ row.estimated_purchase_cost|money }}</p>{% endif %}{% if row.recommended_purchase %}{% if row.purchase_floor_only %}Ít nhất {% endif %}{{ row.recommended_purchase|vi_forecast_quantity }} {{ row.ingredient.get_unit_display }}{% elif row.covered %}Chưa cần nhập thêm{% else %}{{ row.data_note }}{% endif %}</dd>
+    {% if row.recommended_purchase %}<dt>Thời hạn</dt>
+    <dd>{% if not row.order_date %}Chưa đủ dữ liệu{% elif row.order_date <= period_start %}Cần nhập ngay{% else %}Đặt hàng trước {{ row.order_date|date:"d/m/Y" }}{% endif %}</dd>{% endif %}
+  </dl>
+  <h3>Món đang phục vụ sử dụng nguyên liệu</h3>
+  <ul>{% for line in row.serving_recipes %}<li>{{ line.menu_item.name }} · {{ line.quantity_required|vi_quantity }} {{ row.ingredient.get_unit_display }}/suất</li>{% empty %}<li>Chưa có món đang phục vụ liên kết.</li>{% endfor %}</ul>
+</dialog>

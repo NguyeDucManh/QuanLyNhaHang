@@ -7,7 +7,7 @@
     const config=configNode?JSON.parse(configNode.textContent):{};
     const ui=window.FaceUI;
     const video=host.querySelector('video'), status=host.querySelector('.face-status'), result=host.querySelector('[data-face-result]');
-    let stream=null,faceTime=0,faceOK=false,generation=0,busy=false,simulatedIn=null,simulatedOut=null;
+    let stream=null,faceOK=false,generation=0,busy=false,simulatedIn=null,simulatedOut=null;
     const text=(selector,value)=>{const node=host.querySelector(selector);if(node)node.textContent=value;};
     const post=async(url,data,method='POST')=>{
       const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),60000);
@@ -34,7 +34,7 @@
     function fitCamera(){
       const viewport=host.querySelector('.face-camera-viewport'),guide=host.querySelector('[data-guide]');
       if(!viewport||!guide||!video.videoWidth||!video.videoHeight)return;
-      const height=Math.min(innerWidth<600?520:600,viewport.clientWidth*video.videoHeight/video.videoWidth);
+      const height=Math.min(attendance?340:innerWidth<600?520:600,viewport.clientWidth*video.videoHeight/video.videoWidth);
       viewport.style.height=height+'px';video.style.height=height+'px';
       const scale=Math.min(viewport.clientWidth/video.videoWidth,height/video.videoHeight);
       const width=Math.min(video.videoWidth*scale*.76,video.videoHeight*scale*.62);
@@ -81,17 +81,20 @@
       const title=document.createElement('h3');title.textContent=error?'XÁC THỰC CHƯA HOÀN TẤT':body.attendance_id?'CHẤM CÔNG THÀNH CÔNG':'NHẬN DIỆN THÀNH CÔNG';result.append(title);
       for(const [key,label] of Object.entries({employee:'Nhân viên',employee_code:'Mã nhân viên',position:'Chức vụ',similarity:'Độ tương đồng',threshold:'Ngưỡng nhận diện',threshold_type:'Loại ngưỡng',timestamp:'Thời gian',message:'Thông báo',error:'Lý do'}))if(body[key]!==undefined){const row=document.createElement('p');const value=key==='timestamp'?ui.timestamp(body[key]):key==='threshold_type'?ui.label(body[key]):['error','message'].includes(key)?ui.message(body[key]):body[key];row.textContent=label+': '+value;result.append(row);}
     };
-    const updateFace=body=>{if(!body.success||typeof body.employee!=='string'||!body.employee_code||typeof body.similarity!=='number'||!Number.isFinite(body.similarity)||typeof body.threshold!=='number'||!Number.isFinite(body.threshold))throw new Error('Ph\u1ea3n h\u1ed3i nh\u1eadn di\u1ec7n thi\u1ebfu th\u00f4ng tin h\u1ee3p l\u1ec7. Ch\u01b0a x\u00e1c th\u1ef1c khu\u00f4n m\u1eb7t.');faceOK=true;faceTime=Date.now();faceState('ĐÃ NHẬN DIỆN','success');text('[data-face-identity]','Nhân viên: '+body.employee+' · '+body.employee_code);text('[data-face-score]','Độ tương đồng: '+Number(body.similarity).toFixed(3));text('[data-face-threshold]','Ngưỡng nhận diện: '+Number(body.threshold).toFixed(3));text('[data-face-threshold-type]','Loại ngưỡng: '+ui.label(body.threshold_type));};
+    const updateFace=body=>{if(!body.success||typeof body.employee!=='string'||!body.employee_code||typeof body.similarity!=='number'||!Number.isFinite(body.similarity)||typeof body.threshold!=='number'||!Number.isFinite(body.threshold))throw new Error('Ph\u1ea3n h\u1ed3i nh\u1eadn di\u1ec7n thi\u1ebfu th\u00f4ng tin h\u1ee3p l\u1ec7. Ch\u01b0a x\u00e1c th\u1ef1c khu\u00f4n m\u1eb7t.');faceOK=true;faceState('ĐÃ NHẬN DIỆN','success');text('[data-face-identity]','Nhân viên: '+body.employee+' · '+body.employee_code);text('[data-face-score]','Độ tương đồng: '+Number(body.similarity).toFixed(3));text('[data-face-threshold]','Ngưỡng nhận diện: '+Number(body.threshold).toFixed(3));text('[data-face-threshold-type]','Loại ngưỡng: '+ui.label(body.threshold_type));};
     function ready(){
       if(!attendance)return;
       host.querySelectorAll('[data-sim-action]').forEach(button=>button.disabled=!config.simulation_enabled||busy||(button.dataset.simAction==='in'?!!simulatedIn:!simulatedIn||!!simulatedOut));
-      const reason=!policyFresh?'Ch\u01b0a \u0111\u1ed3ng b\u1ed9 ch\u00ednh s\u00e1ch':!config.configured?'Chưa cấu hình chính sách':!host.querySelector('[data-schedule]').value?(host.querySelector('[data-schedule-reason]')?.textContent||'Chưa có ca đã duyệt'):busy?'Đang xử lý':(!faceOK||Date.now()-faceTime>30000)?'Chưa xác thực khuôn mặt':'Sẵn sàng chấm công';
+      const reason=!policyFresh?'Ch\u01b0a \u0111\u1ed3ng b\u1ed9 ch\u00ednh s\u00e1ch':!config.configured?'Chưa cấu hình chính sách':!host.querySelector('[data-schedule]').value?(host.querySelector('[data-schedule-reason]')?.textContent||'Chưa có ca đã duyệt'):busy?'Đang xử lý':'Sẵn sàng chấm công';
       // Camera/self-verification is independent of attendance eligibility.
       host.querySelector('[data-recognize]').disabled=busy;
       const selected=scheduleStates.get(host.querySelector('[data-schedule]').value)||{};
-      text('[data-attendance-in]',selected.check_in_time?ui.timestamp(selected.check_in_time):'Chưa vào ca');
-      text('[data-attendance-out]',selected.check_out_time?ui.timestamp(selected.check_out_time):'Chưa ra ca');
-      text('[data-attendance-hours]',Number.isFinite(selected.worked_hours)?selected.worked_hours.toFixed(2)+' giờ':'0 giờ');
+      const clockTime = value => new Intl.DateTimeFormat('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(value));
+      text('[data-shift-name]',selected.shift || 'Chưa có ca khả dụng');
+      text('[data-shift-window]',selected.window || '—');
+      text('[data-attendance-in]',selected.check_in_time?clockTime(selected.check_in_time):'Chưa vào ca');
+      text('[data-attendance-out]',selected.check_out_time?clockTime(selected.check_out_time):'Chưa ra ca');
+      text('[data-attendance-hours]',selected.worked_time || '0 giờ');
       text('[data-ready]',selected.check_out_time?'Đã chấm công xong ca này.':reason);
       host.querySelectorAll('[data-punch]').forEach(button=>button.disabled=reason!=='Sẵn sàng chấm công'||!(button.dataset.punch==='in'?selected.can_check_in:selected.can_check_out));
     }
@@ -183,7 +186,7 @@
       const selectFrame=frameSelector(token);
       await sleep(350);
       const preview=await selectFrame(5,100);
-      const checked=await post(attendance?'/work/faceid/quality/':'/management/ai/faces/quality/',{frame:preview});
+      const checked=await post(host.dataset.qualityUrl,{frame:preview});
       if(token!==generation)throw new Error('Đã hủy xác thực.');
       if(checked.accepted!==true)throw new Error('Chất lượng frame chưa được máy chủ chấp nhận.');
       qualityFeedback(checked.quality);faceState('ĐÃ PHÁT HIỆN · CHƯA XÁC THỰC');
@@ -203,7 +206,7 @@
     }
     host.querySelector('[data-stop]')?.addEventListener('click',()=>{stop();status.textContent='Đã dừng camera và xóa mẫu tạm.';});
     host.querySelector('[data-recognize]')?.addEventListener('click',async event=>{
-      if(busy)return;busy=true;faceOK=false;faceTime=0;event.target.disabled=true;
+      if(busy)return;busy=true;faceOK=false;event.target.disabled=true;
       text('[data-face-identity]','Nhân viên: —');text('[data-face-score]','Độ tương đồng: —');text('[data-face-threshold]','Ngưỡng nhận diện: —');text('[data-face-threshold-type]','Loại ngưỡng: —');ready();
       try{const batch=await recognize();const attempt=generation;const body=await post(attendance?host.dataset.selfUrl:host.dataset.verifyUrl,batch);if(attempt!==generation)throw new Error('Camera \u0111\u00e3 d\u1eebng; kh\u00f4ng d\u00f9ng k\u1ebft qu\u1ea3 c\u0169.');updateFace(body);phase('success');show(body);status.textContent='Nhận diện thành công.';if(attendance)await syncStatus().catch(()=>{});}
       catch(error){faceOK=false;faceState('XÁC THỰC CHƯA HOÀN TẤT','error');guidance(error.message);show({...error.body,error:ui.message(error.message)},true);status.textContent=ui.message(error.message);}

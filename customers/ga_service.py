@@ -1,4 +1,4 @@
-﻿"""Genetic search over vacant staffing seats. Preview is pure; save is atomic."""
+"""Genetic search over vacant staffing seats. Preview is pure; save is atomic."""
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime,timedelta
@@ -50,9 +50,7 @@ def shift_window(day,shift):
 def load_problem(start_date,end_date,*,strict_roster=False,registered_only=False,limit_seats=True):
     if start_date<timezone.localdate() or end_date<start_date or (end_date-start_date).days>(20 if registered_only else 13):
         raise ValidationError('Khoảng chọn phải bắt đầu từ hôm nay, tối đa 21 ngày theo đăng ký hoặc 14 ngày theo lịch cũ.')
-    employees={e.pk:e for e in Employee.objects.select_related('user','position').filter(is_active=True,employment_status='ACTIVE',user__is_active=True,position__is_active=True).order_by('pk') if get_role(e.user) in ('ADMIN','MANAGER','STAFF')}
-    if strict_roster:
-        employees = {pk: employee for pk, employee in employees.items() if get_role(employee.user) != 'ADMIN'}
+    employees={e.pk:e for e in Employee.objects.select_related('user','position').filter(is_active=True,employment_status='ACTIVE',user__is_active=True,position__is_active=True).order_by('pk') if get_role(e.user) in ('MANAGER','STAFF')}
     shifts={s.pk:s for s in Shift.objects.filter(is_active=True).order_by('pk')}
     registrations = None
     demands = defaultdict(dict)
@@ -63,6 +61,7 @@ def load_problem(start_date,end_date,*,strict_roster=False,registered_only=False
             demands[day, shift][position] = staff
         registrations = set(ShiftRegistration.objects.filter(
             work_date__range=(start_date, end_date), employee_id__in=employees, shift_id__in=shifts,
+            status='APPROVED',
         ).values_list('employee_id', 'shift_id', 'work_date'))
     begin=timezone.make_aware(datetime.combine(start_date,datetime.min.time()))
     finish=timezone.make_aware(datetime.combine(end_date+timedelta(days=2),datetime.min.time()))
@@ -242,25 +241,22 @@ def registration_seat(problem, registration):
 @transaction.atomic
 def approve_registration(registration_id, *, actor):
     require_ga(actor)
-    registration = ShiftRegistration.objects.select_related('employee').filter(pk=registration_id).first()
+    registration = ShiftRegistration.objects.select_for_update().select_related('employee').filter(pk=registration_id).first()
     if registration is None:
         raise ValidationError('Đăng ký đã được rút hoặc không còn tồn tại.')
-    fields = {'employee_id': registration.employee_id, 'shift_id': registration.shift_id,
-              'work_date': registration.work_date}
-    if WorkSchedule.objects.filter(status='APPROVED', **fields).exists():
-        return False
     day = registration.work_date
     problem = load_problem(day, day, strict_roster=True, registered_only=True, limit_seats=False)
     seat = registration_seat(problem, registration)
     if seat is None:
         raise ValidationError('Ca đã đủ người hoặc không mở cho chức vụ này.')
-    issue = eligibility_issue(problem, seat, registration.employee_id, {})
+    issue = eligibility_issue(problem, seat, registration.employee_id, {}, require_registration=False)
     if issue:
         raise ValidationError(issue)
-    save_proposal({'start_date': day.isoformat(), 'end_date': day.isoformat(),
-                   'fingerprint': problem.fingerprint, 'registered_only': True,
-                   'rows': [{**fields, 'work_date': day.isoformat()}]},
-                  actor=actor, publish=True, registration_id=registration_id)
+    registration.status = 'APPROVED'
+    registration.rejection_reason = ''
+    registration.reviewed_by = actor
+    registration.reviewed_at = timezone.now()
+    registration.save(update_fields=['status','rejection_reason','reviewed_by','reviewed_at','updated_at'])
     return True
 
 @transaction.atomic
@@ -303,5 +299,16 @@ def save_proposal(proposal,*,actor,publish=False,registration_id=None):
     if publish:
         from .personnel_service import schedule_state
         created = [schedule_state(row.pk, 'APPROVED', actor=actor) for row in created]
+        for row in proposal['rows']:
+            ShiftRegistration.objects.filter(
+                employee_id=row['employee_id'], shift_id=row['shift_id'],
+                work_date=row['work_date'], status='APPROVED',
+            ).update(status='PUBLISHED', reviewed_by=actor, reviewed_at=timezone.now())
+    else:
+        for row in proposal['rows']:
+            ShiftRegistration.objects.filter(
+                employee_id=row['employee_id'], shift_id=row['shift_id'],
+                work_date=row['work_date'], status='APPROVED',
+            ).update(status='ASSIGNED', reviewed_by=actor, reviewed_at=timezone.now())
     return created
 

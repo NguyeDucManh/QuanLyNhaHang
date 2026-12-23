@@ -9,7 +9,7 @@ import re
 from django.conf import settings
 from django.core.exceptions import ValidationError, PermissionDenied
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 from .models import Area, RestaurantTable, Booking, BookingItem, MenuItem
 from .menu_service import validated_cart_quantities
@@ -25,9 +25,11 @@ TRANSITIONS = {
 NO_TABLE_MESSAGE = 'Không còn bàn phù hợp trong khung giờ đã chọn.'
 
 
-def booking_window(date, time, *, require_future=True):
+def booking_window(date, time, *, require_future=True, duration=None):
     start = timezone.make_aware(datetime.combine(date, time), timezone.get_default_timezone())
-    duration = settings.DEFAULT_BOOKING_DURATION_MINUTES
+    if duration is not None and duration not in (60, 90, 120, 150, 180, 210, 240):
+        raise ValidationError('Vui lòng chọn thời lượng đặt bàn hợp lệ.')
+    duration = settings.DEFAULT_BOOKING_DURATION_MINUTES if duration is None else duration
     if not isinstance(duration, int) or duration <= 0:
         raise ValidationError('Thời lượng đặt bàn phải lớn hơn 0.')
     end = start + timedelta(minutes=duration)
@@ -60,10 +62,38 @@ def overlapping_bookings(start, end):
 
 
 def overlaps(table_id, start, end, exclude_booking=None):
-    bookings = overlapping_bookings(start, end).filter(table_id=table_id)
+    bookings = bookings_for_table(overlapping_bookings(start, end), table_id)
     if exclude_booking:
         bookings = bookings.exclude(pk=exclude_booking)
     return bookings.exists()
+
+
+def bookings_for_table(queryset, table_id):
+    links = Booking.additional_tables.through.objects.filter(
+        booking_id=OuterRef('pk'), restauranttable_id=table_id,
+    )
+    return queryset.filter(Q(table_id=table_id) | Exists(links))
+
+
+def held_table_ids(queryset):
+    return set(queryset.values_list('table_id', flat=True)) | set(
+        Booking.additional_tables.through.objects.filter(booking_id__in=queryset.values('pk'))
+        .values_list('restauranttable_id', flat=True)
+    )
+
+
+def lock_booking_tables(booking):
+    return {table.pk: table for table in RestaurantTable.objects.select_for_update(of=('self',))
+            .select_related('area').filter(pk__in=booking.table_ids()).order_by('pk')}
+
+
+def table_has_checked_in_group(table_id):
+    from .models import Order
+
+    return Order.objects.filter(
+        booking__additional_tables__pk=table_id, booking__visit__state='CHECKED_IN',
+        status__in=('PENDING', 'CONFIRMED', 'PREPARING', 'COMPLETED'),
+    ).exclude(invoice__status='PAID').exists()
 
 
 def lock_areas():
@@ -75,13 +105,20 @@ def table_eligible(table, area, guests):
     return area.is_active and table.is_active and table.status != RestaurantTable.Status.MAINTENANCE and table.capacity >= guests
 
 
-def find_available_table(start, end, guests, areas, *, exclude_booking=None, area_id=None):
+def find_available_table(start, end, guests, areas, *, exclude_booking=None, area_id=None, walk_in=False):
     # OCCUPIED describes now, not future reservation availability.
     candidates = RestaurantTable.objects.filter(is_active=True, capacity__gte=guests).exclude(
         status=RestaurantTable.Status.MAINTENANCE).order_by('capacity', 'pk')
     if area_id is not None:candidates=candidates.filter(area_id=area_id)
     for table in candidates.select_for_update():
         area = areas.get(table.area_id)
+        if walk_in:
+            from .models import Order
+
+            if table.status == RestaurantTable.Status.OCCUPIED or table_has_checked_in_group(table.pk) or Order.objects.filter(
+                table=table, status__in=('PENDING', 'CONFIRMED', 'PREPARING'),
+            ).exists():
+                continue
         if area and table_eligible(table, area, guests) and not overlaps(table.pk, start, end, exclude_booking):
             return table
     raise ValidationError(NO_TABLE_MESSAGE)
@@ -89,8 +126,16 @@ def find_available_table(start, end, guests, areas, *, exclude_booking=None, are
 
 @with_actor
 @transaction.atomic
-def create_booking(*, user, name, phone, date, time, guests, note='', food_cart=None, topping_cart=None, combo_cart=None, promotion_code='', online=False, area=None, preferred_area=None, selected_table=None, online_request_key=None):
-    if not user.is_authenticated or not user.is_active:
+def create_booking(*, user, name, phone, date, time, guests, note='', food_cart=None, topping_cart=None, combo_cart=None, promotion_code='', online=False, area=None, preferred_area=None, selected_table=None, selected_tables=(), duration=None, online_request_key=None, desk_actor=None):
+    walk_in = user is None
+    if walk_in:
+        from .rbac import has_capability
+
+        if desk_actor is None or not has_capability(desk_actor, 'customers.convert_bookingwaitlist'):
+            raise PermissionDenied
+        if online or online_request_key or selected_table or selected_tables:
+            raise ValidationError('Khách vãng lai cần được xếp bàn tại quầy.')
+    elif not user.is_authenticated or not user.is_active:
         raise ValidationError('Vui lòng đăng nhập tài khoản đang hoạt động.')
     if online_request_key:
         from .business_service import lock_request
@@ -100,11 +145,11 @@ def create_booking(*, user, name, phone, date, time, guests, note='', food_cart=
             if existing.user_id != user.pk:
                 raise ValidationError('Mã yêu cầu đã được sử dụng.')
             return existing
-    if isinstance(guests, bool) or not isinstance(guests, int) or not 1 <= guests <= 20:
-        raise ValidationError('Vui lòng chọn từ 1 đến 20 khách.')
+    if isinstance(guests, bool) or not isinstance(guests, int) or guests < 1 or guests > (32767 if selected_tables else 20):
+        raise ValidationError('Số khách không hợp lệ.')
     if not re.fullmatch(r'\+?[0-9\s().-]{9,20}', phone.strip()):
         raise ValidationError('Vui lòng nhập số điện thoại hợp lệ.')
-    start, end = booking_window(date, time)
+    start, end = booking_window(date, time, duration=duration)
     areas = lock_areas()
     # Recheck clock after waiting for another request's lock.
     if start <= timezone.now():
@@ -113,8 +158,23 @@ def create_booking(*, user, name, phone, date, time, guests, note='', food_cart=
     area_id=getattr(area,'pk',None)
     if area is not None and (area_id not in areas or not areas[area_id].is_active):
         raise ValidationError('Khu vực không còn phục vụ.')
-    if selected_table is None:
-        table = find_available_table(start, end, guests, areas, area_id=area_id)
+    extra_tables = []
+    if selected_tables:
+        ids = {row.pk for row in selected_tables}
+        tables = list(RestaurantTable.objects.select_for_update().filter(pk__in=ids).order_by('pk'))
+        unavailable = [row.code for row in tables if row.area_id not in areas
+                       or (area_id and row.area_id != area_id)
+                       or not table_eligible(row, areas[row.area_id], 1)
+                       or overlaps(row.pk, start, end)]
+        if unavailable:
+            if len(ids) == 1:
+                raise ValidationError('Bàn đã chọn không còn phù hợp: %(tables)s.', params={'tables': unavailable[0]})
+            raise ValidationError('Bàn không còn khả dụng: %(tables)s.', params={'tables': ', '.join(unavailable)})
+        if len(tables) != len(ids) or sum(row.capacity for row in tables) < guests:
+            raise ValidationError('Các bàn đã chọn không còn đủ chỗ. Vui lòng kiểm tra lại sơ đồ.')
+        table, *extra_tables = tables
+    elif selected_table is None:
+        table = find_available_table(start, end, guests, areas, area_id=area_id, walk_in=walk_in)
     else:
         table = RestaurantTable.objects.select_for_update().filter(pk=selected_table.pk).first()
         if (not table or table.area_id not in areas or (area_id and table.area_id != area_id)
@@ -126,6 +186,8 @@ def create_booking(*, user, name, phone, date, time, guests, note='', food_cart=
                       note=note, table=table, status='PENDING_DEPOSIT' if needs_deposit else Booking.Status.CONFIRMED, start_time=start, end_time=end)
     booking.full_clean()
     booking.save()
+    if extra_tables:
+        booking.additional_tables.add(*extra_tables)
     quantities = validated_cart_quantities({} if food_cart is None else food_cart)
     menus = {item.pk: item for item in MenuItem.objects.select_for_update(of=('self',)).select_related('category').filter(pk__in=quantities).order_by('pk')}
     if len(menus) != len(quantities):
@@ -148,9 +210,15 @@ def create_booking(*, user, name, phone, date, time, guests, note='', food_cart=
     if topping_cart or combo_cart:
         from .commerce_service import snapshot_booking_extras
         snapshot_booking_extras(booking,topping_cart or {},combo_cart or {})
+    from collections import defaultdict
+    from .menu_service import validate_stock_quantities
+    preorder_quantities = defaultdict(int)
+    for menu_item_id, quantity in booking.preorder_items.values_list('menu_item_id', 'quantity'):
+        preorder_quantities[menu_item_id] += quantity
+    validate_stock_quantities(preorder_quantities)
     if needs_deposit:
         from .deposit_service import create_deposit
-        create_deposit(booking, amount=Decimal('200000') if online_request_key else None)
+        create_deposit(booking, table_count=1 + len(extra_tables))
     return booking
 
 
@@ -159,7 +227,8 @@ def create_booking(*, user, name, phone, date, time, guests, note='', food_cart=
 def transition_booking(booking_id, new_status, *, owner=None, accept_forfeit=False):
     areas = lock_areas()
     snapshot = Booking.objects.get(pk=booking_id)
-    table = RestaurantTable.objects.select_for_update().get(pk=snapshot.table_id) if snapshot.table_id else None
+    tables = lock_booking_tables(snapshot)
+    table = tables.get(snapshot.table_id)
     booking = Booking.objects.select_for_update().get(pk=booking_id)
     if owner is not None:
         if not owner.is_authenticated or not owner.is_active or booking.user_id != owner.pk or new_status != Booking.Status.CANCELLED:
@@ -169,10 +238,12 @@ def transition_booking(booking_id, new_status, *, owner=None, accept_forfeit=Fal
     if new_status not in TRANSITIONS.get(booking.status, ()):
         raise ValidationError('Không được chuyển trạng thái Booking như yêu cầu.')
     if new_status == Booking.Status.CANCELLED:
-        from .models import Order
+        from .models import BookingVisit, Order
         service_order = Order.objects.select_for_update().filter(booking=booking).first()
         if service_order and (owner is not None or service_order.status != Order.Status.CANCELLED):
             raise ValidationError('Booking đã mở đơn hàng; không thể tự hủy. Vui lòng liên hệ nhà hàng.')
+        if owner is not None and BookingVisit.objects.filter(booking=booking, state='CHECKED_IN').exists():
+            raise ValidationError('Bạn đã nhận bàn. Vui lòng liên hệ nhà hàng nếu cần thay đổi.')
     if new_status == Booking.Status.CONFIRMED:
         if getattr(booking,'deposit',None) is not None and booking.deposit.status!='SUCCEEDED':
             raise ValidationError('Chưa thể xác nhận booking khi tiền cọc bắt buộc chưa thành công.')
@@ -184,9 +255,12 @@ def transition_booking(booking_id, new_status, *, owner=None, accept_forfeit=Fal
                 raise ValidationError('Yêu cầu cũ đã qua thời gian bắt đầu; hãy hủy yêu cầu.')
             table = find_available_table(booking.start_time, booking.end_time, booking.guests, areas, exclude_booking=booking.pk)
             booking.table = table
-        if not table_eligible(table, areas[table.area_id], booking.guests):
+            tables = {table.pk: table}
+        if sum(row.capacity for row in tables.values()) < booking.guests or any(
+            not table_eligible(row, areas[row.area_id], 1) for row in tables.values()
+        ):
             raise ValidationError('Bàn hoặc khu vực không phù hợp để xác nhận Booking.')
-        if overlaps(table.pk, booking.start_time, booking.end_time, booking.pk):
+        if any(overlaps(pk, booking.start_time, booking.end_time, booking.pk) for pk in tables):
             raise ValidationError('Bàn đã có Booking giao nhau trong khung giờ này.')
     booking.status = new_status
     booking.full_clean()
@@ -210,9 +284,15 @@ def transition_booking(booking_id, new_status, *, owner=None, accept_forfeit=Fal
     if new_status in ('COMPLETED','CANCELLED') and table:
         from .models import BookingVisit, Order
         if BookingVisit.objects.filter(booking=booking,state='CHECKED_IN').exists():
-            other_visits=BookingVisit.objects.filter(booking__table=table,booking__status='CONFIRMED',booking__end_time__gt=timezone.now(),state='CHECKED_IN').exclude(booking=booking).exists()
-            if not other_visits and not Order.objects.filter(table=table,status__in=['PENDING','CONFIRMED','PREPARING']).exists() and table.status=='OCCUPIED':
-                table.status='AVAILABLE';table.save(update_fields=['status','updated_at'])
+            other_bookings = Booking.objects.filter(
+                status='CONFIRMED', end_time__gt=timezone.now(), visit__state='CHECKED_IN',
+            ).exclude(pk=booking.pk)
+            for candidate in tables.values():
+                if (candidate.status == 'OCCUPIED'
+                    and not bookings_for_table(other_bookings, candidate.pk).exists()
+                    and not Order.objects.filter(table=candidate, status__in=['PENDING','CONFIRMED','PREPARING']).exists()):
+                    candidate.status = 'AVAILABLE'
+                    candidate.save(update_fields=['status', 'updated_at'])
             from .booking_advanced_service import notify_floor_changed
             notify_floor_changed()
     return booking
@@ -235,7 +315,13 @@ def save_table(form):
         locked_table = RestaurantTable.objects.select_for_update().get(pk=form.instance.pk)
         form.instance.qr_token = locked_table.qr_token
         # Future bookings cannot become impossible due to reduced capacity/reassigned area.
-        future = Booking.objects.filter(table_id=form.instance.pk, status__in=BLOCKING_STATUSES, end_time__gt=timezone.now())
-        if future.filter(guests__gt=form.cleaned_data['capacity']).exists():
-            raise ValidationError('Sức chứa mới không đủ cho Booking đang giữ chỗ.')
+        future = bookings_for_table(Booking.objects.filter(status__in=BLOCKING_STATUSES, end_time__gt=timezone.now()), form.instance.pk)
+        for booking in future.select_related('table').prefetch_related('additional_tables'):
+            tables = [booking.table, *booking.additional_tables.all()]
+            capacity = sum(
+                form.cleaned_data['capacity'] if row.pk == locked_table.pk else row.capacity
+                for row in tables
+            )
+            if capacity < booking.guests:
+                raise ValidationError('Sức chứa mới không đủ cho lượt đặt đang giữ chỗ.')
     return form.save()

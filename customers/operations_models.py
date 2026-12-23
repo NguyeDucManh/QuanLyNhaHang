@@ -59,7 +59,7 @@ class CustomerLoyalty(models.Model):
     customer = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='loyalty')
     points_balance = models.PositiveBigIntegerField(default=0)
     lifetime_points = models.PositiveBigIntegerField(default=0)
-    tier = models.CharField(max_length=12, default='MEMBER', choices=[(x,x) for x in ('MEMBER','SILVER','GOLD','VIP')])
+    tier = models.CharField(max_length=12, default='MEMBER')
     joined_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     class Meta:
@@ -108,7 +108,7 @@ class BookingVisit(models.Model):
 
 
 class BookingWaitlist(models.Model):
-    customer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    customer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True)
     name = models.CharField(max_length=100)
     requested_date = models.DateField()
     requested_time = models.TimeField()

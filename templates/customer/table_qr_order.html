@@ -1,4 +1,4 @@
-{% extends 'customer/base.html' %}{% load money static %}
+{% extends 'customer/base.html' %}{% load money static ui_vi %}
 {% block title %}Đơn tại bàn {{ order.table.code }} | Smart Restaurant{% endblock %}
 {% block content %}
 <section class="container section">
@@ -8,21 +8,22 @@
     <p class="qr-order-reference">{{ order.order_number }}</p>
     {% include 'customer/table_service_assignee.html' %}
     <h2 id="ordered-items">Các món đã gọi</h2>
-    <p class="qr-progress-stages">Đã tiếp nhận → Chờ bếp → Đang chế biến → Món sẵn sàng → Đã phục vụ</p>
+    <p class="qr-progress-stages">Chờ chế biến → Chờ phục vụ → Đã phục vụ</p>
     <ol class="qr-item-progress">{% for item in order.items.all %}
       <li><strong>{{ item.item_name }} × {{ item.quantity }}</strong>
-        <p>{% if item.extras.served_at or item.kitchen_status == 'READY' and order.status == 'COMPLETED' %}Đã phục vụ
-           {% elif item.kitchen_status == 'READY' %}Món sẵn sàng
-           {% elif item.kitchen_status == 'QUEUED' %}Chờ bếp chế biến
-           {% elif item.kitchen_status == 'PREPARING' %}Đang chế biến
-           {% else %}{{ item.get_kitchen_status_display }}{% endif %}</p>
+        <small>{% if item.source == 'PREORDER' %}Đặt trước online{% elif item.extras.qr_submission %}Gọi thêm tại bàn{% endif %}</small>
+        <p>{{ item.unit_price|money }}/phần · {{ item.line_total|money }}</p>
+        <p>{{ item|kitchen_stage }}</p>
         {% if item.kitchen_status != 'CANCELLED' %}
-          <progress aria-label="Tiến độ món {{ item.item_name }}" max="5"
-            value="{% if item.kitchen_status == 'READY' %}{% if item.extras.served_at or order.status == 'COMPLETED' %}5{% else %}4{% endif %}{% elif item.kitchen_status == 'PREPARING' %}3{% elif item.kitchen_status == 'QUEUED' %}2{% else %}1{% endif %}"></progress>
+          <progress aria-label="Tiến độ món {{ item.item_name }}" max="3"
+            value="{% if item.kitchen_status == 'READY' %}{% if item.extras.served_at %}3{% else %}2{% endif %}{% elif item.kitchen_status == 'QUEUED' or item.kitchen_status == 'PREPARING' %}1{% else %}0{% endif %}"></progress>
         {% endif %}
       </li>
     {% endfor %}</ol>
     <p><strong>Tổng tiền {{ order.total_amount|money }}</strong></p>
+    {% if qr_deposit_received %}<p>Tiền đã đặt cọc {{ qr_deposit_received|money }}</p>{% endif %}
+    {% if qr_deposit_applied and qr_deposit_applied != qr_deposit_received %}<p>Tiền cọc khấu trừ {{ qr_deposit_applied|money }}</p>{% endif %}
+    <p><strong>Còn phải thanh toán {{ qr_balance_due|money }}</strong></p>
     {% if order.invoice %}<a class="button" href="{% url 'customer_invoice_detail' order.invoice.pk %}">Xem hóa đơn và thanh toán</a>
     {% else %}<p>Nhà hàng sẽ lập hóa đơn khi phục vụ xong.</p>{% endif %}
     {% if can_add %}

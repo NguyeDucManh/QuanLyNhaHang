@@ -12,6 +12,7 @@ from .business_forms import CustomerPaymentForm
 from .rbac import capability_required,has_capability
 from .payment_service import create_payment,report_customer_payment
 from .payment_demo import qr_svg,DEMO_BANK
+from .settled_sales import scope
 
 
 def partial(request,template,context):
@@ -22,12 +23,12 @@ def partial(request,template,context):
 
 
 def owned_invoice(request,pk):
-    return get_object_or_404(Invoice.objects.select_related('order__customer','order__table__area'),pk=pk,order__customer=request.user)
+    return get_object_or_404(scope(Invoice.objects.select_related('order__customer','order__table__area')),pk=pk,order__customer=request.user)
 
 
 @login_required
 def customer_invoices(request):
-    queryset=Invoice.objects.filter(order__customer=request.user).select_related('order__table').order_by('-created_at')
+    queryset=scope(Invoice.objects.filter(order__customer=request.user)).select_related('order__table').order_by('-created_at')
     return partial(request,'customer/invoices.html',{'pagination':Paginator(queryset,20).get_page(request.GET.get('page')),'page':'invoices'})
 
 
@@ -62,7 +63,7 @@ def customer_payment_start(request,pk):
 @login_required
 @require_POST
 def customer_payment_report(request,pk):
-    payment=get_object_or_404(Payment,pk=pk,invoice__order__customer=request.user)
+    payment=get_object_or_404(scope(Payment.objects.all(), path='invoice__order__note'),pk=pk,invoice__order__customer=request.user)
     try:
         report_customer_payment(payment.pk,actor=request.user)
     except ValidationError as exc:
@@ -74,7 +75,7 @@ def customer_payment_report(request,pk):
 
 @login_required
 def customer_payment_qr(request,pk):
-    payment=get_object_or_404(Payment.objects.select_related('invoice'),pk=pk,invoice__order__customer=request.user,payment_method='BANK_TRANSFER')
+    payment=get_object_or_404(scope(Payment.objects.select_related('invoice'), path='invoice__order__note'),pk=pk,invoice__order__customer=request.user,payment_method='BANK_TRANSFER')
     response=HttpResponse(qr_svg(payment),content_type='image/svg+xml')
     response['Cache-Control']='no-store'
     response['X-Content-Type-Options']='nosniff'
@@ -88,6 +89,7 @@ def management_payments(request):
     from django.db.models import CharField, Exists, OuterRef, Sum
     from django.db.models.functions import Cast
     from .models import AuditLog, Order
+    from .control_center import selected_period, PERIOD_CHOICES
     query=request.GET.get('q','').strip()
     payment_status=request.GET.get('payment_status','')
     invoice_status=request.GET.get('invoice_status','')
@@ -99,17 +101,32 @@ def management_payments(request):
         payments=payments.filter(Q(payment_number__icontains=query)|Q(invoice__invoice_number__icontains=query)|Q(invoice__order__order_number__icontains=query)|Q(invoice__order__customer__username__icontains=query)|Q(invoice__order__table__code__icontains=query))
     invoices=Invoice.objects.select_related('order__customer','order__table')
     simulated = Invoice.objects.filter(status='PAID', order__note__startswith=Order.DEMO_TRANSACTION_PREFIX)
-    successful = Payment.objects.filter(status='SUCCEEDED').exclude(invoice__in=simulated)
+    from .report_service import confirmed_invoice_receipts, management_report_source
+    from .settled_sales import recognized_revenue
+    successful = confirmed_invoice_receipts()
+    first, last, period, invalid = selected_period(request.GET)
+    pending_payments = Payment.objects.filter(status='PENDING')
+    unpaid = Invoice.objects.filter(status='UNPAID')
+    if request.GET.get('period'):
+        window = (first, last)
+        payments = payments.filter(created_at__date__range=window)
+        invoices = invoices.filter(created_at__date__range=window)
+        simulated = simulated.filter(paid_at__date__range=window)
+        successful = successful.filter(paid_at__date__range=window)
+        pending_payments = pending_payments.filter(created_at__date__range=window)
+        unpaid = unpaid.filter(created_at__date__range=window)
     finance = {
+        'recognized_revenue': recognized_revenue((first, last) if request.GET.get('period') else None, source=management_report_source(request)),
         'received': successful.aggregate(total=Sum('amount'))['total'] or 0,
         'simulated': simulated.aggregate(total=Sum('total_amount'))['total'] or 0,
-        'unpaid': Invoice.objects.filter(status='UNPAID').count(),
-        'pending': Payment.objects.filter(status='PENDING').count(),
+        'unpaid': unpaid.count(),
+        'pending': pending_payments.count(),
     }
     if invoice_status in Invoice.Status.values: invoices=invoices.filter(status=invoice_status); payments=payments.filter(invoice__status=invoice_status)
     if query: invoices=invoices.filter(Q(invoice_number__icontains=query)|Q(order__order_number__icontains=query)|Q(order__customer__username__icontains=query)|Q(order__table__code__icontains=query)|Q(payments__payment_number__icontains=query)).distinct()
     context={'admin_page':'payments','query':query,'payment_status':payment_status,'invoice_status':invoice_status,'receipts':receipts,
-        'finance': finance,
+        'finance': finance, 'period_choices': PERIOD_CHOICES, 'period': period if request.GET.get('period') else '',
+        'period_invalid': invalid, 'period_from': first.isoformat(), 'period_to': last.isoformat(),
         'pagination':Paginator(payments.order_by('-created_at','-pk'),30).get_page(request.GET.get('page')),
         'invoice_pagination':Paginator(invoices.order_by('-created_at','-pk'),30).get_page(request.GET.get('invoice_page')),
         'payment_statuses':Payment.Status.choices,'invoice_statuses':Invoice.Status.choices}

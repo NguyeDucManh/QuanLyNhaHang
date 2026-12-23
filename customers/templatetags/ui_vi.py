@@ -6,6 +6,16 @@ from customers.ui_labels import display_label
 register=template.Library()
 from customers.operational_labels import operational_text
 register.filter('operational_text',operational_text)
+from customers.attendance_status import worked_time_label
+register.filter('worked_time', worked_time_label)
+
+@register.filter
+def kitchen_stage(item):
+    if item.kitchen_status in ('QUEUED', 'PREPARING'):
+        return 'Chờ chế biến'
+    if item.kitchen_status == 'READY':
+        return 'Đã phục vụ' if item.extras.get('served_at') else 'Chờ phục vụ'
+    return item.get_kitchen_status_display()
 
 @register.filter
 def ui_message(value):
@@ -29,3 +39,8 @@ def ui_vi(value):
         return value.strftime('%d/%m/%Y %H:%M:%S')
     if isinstance(value,date):return value.strftime('%d/%m/%Y')
     return operational_text(display_label(value))
+
+
+@register.filter
+def table_seats(capacity):
+    return range(max(0, int(capacity)))

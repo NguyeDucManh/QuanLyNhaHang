@@ -24,9 +24,9 @@ def website_policies():
         ('WEBSITE_GUIDE', 'cart', 'Giỏ món',
          'Thêm món vào giỏ từ Thực đơn. Nếu quét QR tại bàn, bạn có thể gửi món khi nhân viên đã mở đơn phục vụ đúng bàn cho tài khoản của bạn. Bạn cũng có thể chọn món trước khi đặt bàn qua sơ đồ.',
          'customers/views.py'),
-        ('WEBSITE_GUIDE', 'support', 'Nhắn nhân viên',
-         'Mở Nhắn nhân viên để trao đổi với bộ phận hỗ trợ. Trợ lý AI và trò chuyện với nhân viên là hai chức năng riêng.',
-         'customers/module07_views.py'),
+        ('WEBSITE_GUIDE', 'support', 'Hỗ trợ tại bàn và gọi nhân viên',
+         'Nếu cần hỗ trợ tại bàn, hãy báo nhân viên phục vụ. Khi có nút Gọi nhân viên trên trang theo dõi đơn QR, bạn có thể gửi yêu cầu hỗ trợ cho ca trực.',
+         'customers/service_dispatch.py'),
         ('WEBSITE_GUIDE', 'order', 'Theo dõi đơn hàng',
          'Đăng nhập và mở Lịch sử mua hàng để xem đơn của mình. Mở Hóa đơn của tôi để xem thông tin thanh toán.',
          'customers/module07_views.py'),
@@ -97,20 +97,20 @@ def retrieve(question,k=10):
 
 def answer(question,intent):
     allowed={'BOOKING_POLICY':{'BOOKING_POLICY'},'WEBSITE_HELP':{'WEBSITE_GUIDE'},'POLICY':{'BOOKING_POLICY','PAYMENT_POLICY'},'FAQ':{'WEBSITE_GUIDE','BOOKING_POLICY','PAYMENT_POLICY'}}.get(intent)
+    from .normalization import normalize
+
+    # A uniquely matched guide already has a current, authoritative answer.
+    terms = set(normalize(question).split()) - {'toi','cach','huong','dan','cho','hoi','nhu','the','nao','voi'}
+    known = [(len(terms & set(normalize(title).split())), kind, pk, title, content)
+             for kind, pk, title, content, _ in website_policies() if allowed and kind in allowed]
+    matches = sorted((row for row in known if row[0] >= 2), reverse=True)
+    if matches and (len(matches) == 1 or matches[0][0] > matches[1][0]):
+        _, kind, pk, title, content = matches[0]
+        return {'answer': content, 'tool': 'policy_fallback',
+                'sources': [{'source_type': kind, 'source_id': pk, 'title': title}]}
     try:
         rows,meta=retrieve(question)
     except (ValueError, OSError, ImportError, RuntimeError):
-        from .normalization import normalize
-
-        value = normalize(question)
-        terms = set(value.split()) - {'toi','cach','huong','dan','cho','hoi','nhu','the','nao','voi'}
-        known = [(len(terms & set(normalize(title).split())), kind, pk, title, content)
-                 for kind, pk, title, content, _ in website_policies() if allowed and kind in allowed]
-        matches = sorted((row for row in known if row[0] >= 2), reverse=True)
-        if matches and (len(matches) == 1 or matches[0][0] > matches[1][0]):
-            _, kind, pk, title, content = matches[0]
-            return {'answer': content, 'tool': 'policy_fallback',
-                    'sources': [{'source_type': kind, 'source_id': pk, 'title': title}]}
         return {'answer': NO_DATA, 'tool': 'rag_retrieval', 'sources': []}
     rows=[r for r in rows if r['source_type'] != 'PROMOTION' and r['semantic_score']>=meta['hyperparameters']['semantic_threshold'] and (allowed is None or r['source_type'] in allowed)][:3]
     if intent=='UNKNOWN':

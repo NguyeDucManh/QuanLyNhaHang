@@ -11,7 +11,8 @@ def clean_name(value):
     return re.sub(r'\s+',' ',text).strip(' -_:,')
 
 def operational_text(value):
-    text=str(value or '')
+    text=str(value) if value is not None else ''
+    text=re.sub(r'(?<=\d)[ \u00a0]*(?:₫|VNĐ)(?!\w)', ' VND', text)
     if re.search(r'(?i)demo[-_]u|nhân viên\s+demo|demo_m07_',text):return 'Hồ sơ cần xác nhận'
     if ('@' in text and ('demo' in text.lower() or text.lower().endswith('.example'))) or re.fullmatch(r'(?=[0\s()+.-]*0)[0\s()+.-]{9,}',text):return 'Chưa cập nhật'
     if re.search(r'(?i)demo',text) and ('đường' in text.lower() or 'địa chỉ' in text.lower()):return 'Chưa cập nhật'

@@ -32,7 +32,8 @@ def home(request):
     from django.utils.functional import SimpleLazyObject
     def load_suggestions():
         from .ai.hybrid_service import operational_recommend
-        result = operational_recommend(request.user, n=4)
+        from .report_service import management_report_source
+        result = operational_recommend(request.user, n=3, source=management_report_source(request))
         return [{**row['dish'], 'recommendation_reason': row['reason']}
                 for row in result['recommendations']]
     # Preserve the context without loading ML when the template only renders its link.
@@ -81,7 +82,8 @@ def menu(request):
     if not (query or category or filters):
         suggestions = contextual_dishes(request) if qr.get('qr_table') or mode.get('booking_menu') else []
         if not suggestions:
-            suggestions = [row['dish'] for row in operational_recommend(request.user, n=4)['recommendations']]
+            from .report_service import management_report_source
+            suggestions = [row['dish'] for row in operational_recommend(request.user, n=3, source=management_report_source(request))['recommendations']]
     response = render(request, "customer/menu.html", {"dishes": dishes, "categories": get_categories(), "category": category, "query": query, "page": "menu", "suggestions": suggestions, **mode})
     if request.session.get('table_qr'):
         response['Cache-Control'] = 'no-store'
@@ -89,21 +91,52 @@ def menu(request):
 
 
 def login_view(request):
-    if request.user.is_authenticated:
-        return redirect(role_home(request.user))
+    from urllib.parse import urlsplit
+    from django.utils.http import url_has_allowed_host_and_scheme
+    from .login_workspace import WORKSPACES, request_roles, select_login_workspace
+
+    roles = request_roles(request)
     form = AuthenticationForm(request, data=request.POST if request.method == "POST" else None)
     if request.method == "POST" and form.is_valid():
-        login(request, form.get_user())
-        if get_role(form.get_user()) == 'CUSTOMER':
-            from django.utils.http import url_has_allowed_host_and_scheme
-            next_url = request.GET.get('next')
-            if next_url and url_has_allowed_host_and_scheme(next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure()):
-                return redirect(next_url)
-        return redirect(role_home(form.get_user()))
-    return render(request, "customer/auth/login.html", {"form": form, "page": "login"})
+        role = get_role(form.get_user())
+        if roles and role not in roles:
+            form.add_error(None, 'Tài khoản không thuộc khu vực đăng nhập này.')
+        else:
+            prefix = select_login_workspace(request, role)
+            login(request, form.get_user())
+            next_url = request.GET.get('next', '')
+            if next_url.startswith('/') and not next_url.startswith('//') and url_has_allowed_host_and_scheme(
+                next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure(),
+            ):
+                path = urlsplit(next_url).path
+                first = path.lstrip('/').split('/', 1)[0]
+                target_workspace = WORKSPACES.get(first)
+                if target_workspace and role in target_workspace[1] and prefix == '/' + first:
+                    return redirect(next_url)
+                if not target_workspace and role in ('ADMIN', 'MANAGER') and path.startswith('/management/'):
+                    return redirect(prefix + next_url)
+                if not target_workspace and role == 'STAFF':
+                    if path == '/management/module07/attendance/':
+                        return redirect(prefix + '/work/?tab=attendance')
+                    if path.startswith(('/work/', '/staff/')):
+                        return redirect(prefix + next_url)
+                if not target_workspace and role == 'CUSTOMER' and not path.startswith(
+                    ('/management/', '/work/', '/staff/', '/django-admin/'),
+                ):
+                    return redirect(prefix + next_url)
+            current_prefix = request.workspace_prefix
+            return redirect(prefix + reverse(role_home(form.get_user())).removeprefix(current_prefix))
+    return render(request, "customer/auth/login.html", {
+        "form": form, "page": "login",
+        "customer_registration": not roles or 'CUSTOMER' in roles,
+    })
 
 
 def register(request):
+    from .login_workspace import request_roles
+    roles = request_roles(request)
+    if roles and 'CUSTOMER' not in roles:
+        raise PermissionDenied('Đăng ký tài khoản chỉ có ở khu vực khách hàng.')
     if request.user.is_authenticated:
         return redirect(role_home(request.user))
     form = CustomerRegistrationForm(request.POST if request.method == "POST" else None)
@@ -123,7 +156,11 @@ def register(request):
 @require_POST
 def logout_view(request):
     logout(request)
-    return redirect("customer_home")
+    from .login_workspace import request_workspace
+    namespace = request_workspace(request)
+    if namespace in ('admin', 'staff'):
+        return redirect('login')
+    return redirect('customer_home')
 
 
 @login_required
@@ -168,14 +205,14 @@ def staff_home(request):
 @login_required
 def profile(request):
     from .rbac import get_role
-    from django.forms import modelform_factory
-    from django.contrib.auth import get_user_model
-    Form=modelform_factory(get_user_model(),fields=['first_name','last_name','email'],labels={'first_name':'Tên','last_name':'Họ và tên đệm','email':'Thư điện tử'})
-    form=Form(request.POST if request.method=='POST' else None,instance=request.user)
+    from .forms import AccountContactForm
+    form = AccountContactForm(request.user, request.POST if request.method == 'POST' else None)
     if request.method=='POST' and form.is_valid():
-        user=form.save(commit=False);user.save(update_fields=['first_name','last_name','email']);messages.success(request,'Đã cập nhật thông tin cá nhân.');return redirect('customer_profile')
+        form.save()
+        messages.success(request, 'Đã cập nhật thông tin cá nhân.')
+        return redirect('customer_profile')
     role = get_role(request.user)
-    context = {'staff_page': 'profile', 'profile_form': form}
+    context = {'staff_page': 'profile', 'admin_page': 'personal-profile', 'profile_form': form}
     if role == 'CUSTOMER':
         from . import membership_service
         from .ai.hybrid_service import operational_recommend
@@ -184,7 +221,12 @@ def profile(request):
                        discounts_enabled=membership_service.enabled(),
                        favorite_dishes=profile['favorites'],
                        recent_dishes=profile['history'][:5])
-    return render(request, 'staff/profile.html' if role == 'STAFF' else 'customer/account/profile.html', context)
+    template = {
+        'STAFF': 'staff/profile.html',
+        'MANAGER': 'admin/system/personal-profile.html',
+        'ADMIN': 'admin/system/personal-profile.html',
+    }.get(role, 'customer/account/profile.html')
+    return render(request, template, context)
 
 
 @login_required
@@ -227,7 +269,7 @@ def cart(request):
     for dish in dishes:
         quantity = quantities.get(str(dish["id"]), 0)
         if quantity:
-            rows.append({**dish, "quantity": quantity, "subtotal": format_money(dish["price"] * quantity) + " ₫" if dish["price"] is not None else "Liên hệ"})
+            rows.append({**dish, "quantity": quantity, "subtotal": format_money(dish["price"] * quantity) + " VND" if dish["price"] is not None else "Liên hệ"})
     from .module07_cart import enrich_preview
     preview=enrich_preview(request,rows)
     response = render(request, "customer/cart.html", {"rows": preview['rows'], "total": format_money(preview['total']), "combo_rows":preview['combo_rows'], "cart_errors":preview['errors'], "has_unpriced": any(d["price"] is None for d in rows), "page": "cart", "suggestions": suggestions, **qr})
@@ -277,9 +319,14 @@ def update_cart(request, dish_id):
     if "application/json" in request.headers.get("Accept", ""):
         from .customer_booking_workspace import cart_preview
         preview = cart_preview(request)
-        return JsonResponse({"food_count": preview["food_count"], "food_total": preview["food_total"], "count": sum(quantities.values()), "message": "Đã cập nhật giỏ món."})
+        warning = next((row['stock_warning'] for row in preview['selected_food'] if row['id'] == dish_id), '')
+        message = 'Đã cập nhật giỏ món.'
+        if action == 'add' and warning:
+            message = f'{message} {warning}'
+        return JsonResponse({"food_count": preview["food_count"], "food_total": preview["food_total"],
+                             "count": sum(quantities.values()), "message": message})
     if request.POST.get("return_to") == "booking_menu":
-        return redirect("/menu/?from=booking")
+        return redirect(reverse('customer_menu') + '?from=booking')
     if request.POST.get('return_to') == 'booking':
         return redirect(reverse('customer_booking') + '?view=new')
     return redirect('customer_cart')
@@ -364,13 +411,18 @@ def membership_overview(request):
 
 
 def offers(request):
-    return render(request, "customer/recommendations.html", {"dishes": get_dishes()[4:], "page": "offers"})
+    dishes = [dish for dish in get_dishes()[4:] if dish['is_orderable']]
+    return render(request, "customer/recommendations.html", {"dishes": dishes, "page": "offers"})
 
 
 
 def food_detail(request, dish_id):
     item = get_object_or_404(menu_items(), pk=dish_id)
-    dish = serialize_item(item)
+    from .menu_service import recipe_stock, recipe_capacity, stock_warning
+    recipes, pending = recipe_stock()
+    lines = recipes.get(item.pk, ())
+    dish = serialize_item(item, warning=stock_warning(lines, pending),
+                          capacity=recipe_capacity(lines, pending))
     related = contextual_dishes(request, anchor=item.pk, strategy='similar')
     pairing = contextual_dishes(request, anchor=item.pk, skip=[row['id'] for row in related])
     from django.db.models import Avg
@@ -388,7 +440,8 @@ def contextual_dishes(request, *, anchor=None, strategy='pairing', skip=()):
     anchors = [anchor] if anchor else list(cart)
     if not anchors:
         return []
-    result = operational_recommend(request.user, n=3, anchors=anchors, strategy=strategy,
+    from .report_service import management_report_source
+    result = operational_recommend(request.user, n=3, anchors=anchors, strategy=strategy, source=management_report_source(request),
                                     skip=[*cart, *anchors, *skip], cart=cart)
     return [{**row['dish'], 'recommendation_reason': row['reason']} for row in result['recommendations']]
 
@@ -403,10 +456,8 @@ def admin_menu_form(request, dish_id=None):
     if request.method == 'POST' and form.is_valid():
         form.save()
         messages.success(request, "Đã lưu món ăn / đồ uống.")
-        return redirect('/management/#menu')
-    from .food_cost_service import calculate_food_cost
-    cost = calculate_food_cost(item) if item and has_capability(request.user,'customers.view_recipeingredient') else None
-    return render(request, 'admin/restaurant/menu-form.html', {'form': form, 'item': item, 'admin_page':'menu','food_cost':cost})
+        return redirect(reverse('admin_home') + '#menu')
+    return render(request, 'admin/restaurant/menu-form.html', {'form': form, 'item': item, 'admin_page':'menu'})
 
 
 @capability_required('customers.change_menuitem')
@@ -418,7 +469,7 @@ def admin_menu_toggle(request, dish_id):
         return JsonResponse({'error': 'Trạng thái không hợp lệ.'}, status=400)
     item.is_available = value == 'true'
     item.save(update_fields=['is_available', 'updated_at'])
-    return redirect('/management/#menu')
+    return redirect(reverse('admin_home') + '#menu')
 
 
 @role_required('ADMIN')

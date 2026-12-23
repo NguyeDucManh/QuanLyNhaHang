@@ -1,0 +1,28 @@
+﻿{% load money %}
+<section class="bi-card v2-explanation">
+  <h3>{{ analysis.day.date|date:"d/m/Y" }} · {% if analysis.historical %}Đã ghi nhận{% else %}Dự báo{% endif %}</h3>
+  <p>{{ analysis.metric }}: <strong>{{ analysis.result.predicted|vi_integer }} {{ analysis.unit }}</strong>. Bình quân kỳ dự báo {{ analysis.average|vi_integer }} {{ analysis.unit }}; bình quân lịch sử cùng thứ {{ analysis.peers|vi_integer }} {{ analysis.unit }}.</p>
+  {% if analysis.prior_week != None %}<p>Cùng thứ tuần trước ghi nhận {{ analysis.prior_week|vi_integer }} {{ analysis.unit }}.</p>{% endif %}
+  {% if analysis.ties %}<p>Cùng mức dự báo:{% for date in analysis.ties %} {{ date|date:"d/m" }}{% if not forloop.last %},{% endif %}{% endfor %}.</p>{% endif %}
+  {% if analysis.historical %}<p>Số liệu lấy từ các hóa đơn hợp lệ đã chốt. Mức chênh với kỳ dự báo là {{ analysis.difference|vi_integer }} {{ analysis.unit }}.</p>
+  {% else %}
+  <h3>Vì sao có kết quả này?</h3>
+  <p>Chênh {{ analysis.difference|vi_integer }} {{ analysis.unit }} so với bình quân kỳ.</p>
+  {% if analysis.waterfall %}
+  <svg class="forecast-waterfall" viewBox="0 0 555 170" role="img" aria-label="Mức cơ sở, đóng góp từng yếu tố và kết quả dự báo">
+    <line x1="8" x2="548" y1="{{ analysis.waterfall.zero }}" y2="{{ analysis.waterfall.zero }}" stroke="#c8d8cf"/>
+    {% for bar in analysis.waterfall.bars %}
+      <rect x="{{ bar.x }}" y="{{ bar.y }}" width="{{ bar.width }}" height="{{ bar.height }}" class="waterfall-{{ bar.kind }}"><title>{{ bar.label }} · {{ bar.amount|vi_integer }} {{ analysis.unit }}</title></rect>
+      <text x="{{ bar.x }}" y="162">{{ bar.index }}</text>
+    {% endfor %}
+  </svg>
+  <ol class="v2-impacts">{% for bar in analysis.waterfall.bars %}
+    <li><span>{{ bar.index }}. {{ bar.label }}</span><strong>{% if bar.kind == 'gain' and bar.amount > 0 %}+{% endif %}{{ bar.amount|vi_integer }} {{ analysis.unit }}</strong></li>
+  {% endfor %}</ol>
+  {% endif %}
+  <h3>Nhà hàng nên làm gì?</h3>
+  {% if selected_dish %}<p>Giao bếp chuẩn bị {{ analysis.planned }} phần và đối chiếu nguyên liệu theo công thức.</p>
+  {% elif analysis.day.date == peak.date %}<p>Đây là ngày đứng đầu theo số đơn trong kỳ. Kiểm tra nhân sự và số phần cần chuẩn bị trước ca.</p>
+  {% else %}<p>Đối chiếu khoảng {{ analysis.day.whole_orders }} đơn và {{ analysis.day.plan }} phần theo kế hoạch với lịch phục vụ hiện có.</p>{% endif %}
+  {% endif %}
+</section>

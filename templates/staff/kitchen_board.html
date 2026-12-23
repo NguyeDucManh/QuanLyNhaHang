@@ -1,1 +1,38 @@
-{% load ui_vi %}{% include "admin/restaurant/_messages.html" %}{% include "admin/business/_kitchen_summary.html" %}<div class="staff-kitchen-board">{% for column in kitchen_columns %}<section class="staff-kitchen-column {{ column.code|lower }}"><h2>{{ column.label }} <span>{{ column.items|length }}</span></h2>{% for item in column.items %}<article class="kitchen-card"><div class="kitchen-card-heading"><strong>{{ item.order.table.code|default:'Mang đi' }}</strong><span class="staff-badge">{{ item.get_kitchen_status_display }}</span></div><p><span title="{{ item.order.order_number }}">{{ item.order.order_number|truncatechars:24 }}</span></p><h3>{{ item.item_name }}</h3><strong>× {{ item.quantity }}</strong>{% if item.dispatch_employee %}<p>Phục vụ {{ item.dispatch_employee }}</p>{% endif %}<p>{{ item.note|default:'Không có ghi chú' }}</p><small>Gửi lúc {{ item.queued_at|date:'H:i' }}</small>{% if item.preparing_at %}<p>Bắt đầu {{ item.preparing_at|date:'H:i:s' }}</p>{% endif %}{% if item.kitchen_status == 'PREPARING' and item.extras.demo_kitchen_due %}<progress max="{{ kitchen_seconds }}" value="0" data-kitchen-due="{{ item.extras.demo_kitchen_due }}" aria-label="Tiến độ DEMO"></progress>{% endif %}{% if can_change and item.kitchen_status != 'READY' %}<form method="post" action="{% url 'admin_kitchen_item_status' item.order_id item.pk %}">{% csrf_token %}<input type="hidden" name="return_to" value="kitchen"><input type="hidden" name="status" value="{% if item.kitchen_status == 'QUEUED' %}PREPARING{% else %}READY{% endif %}"><button>{% if item.kitchen_status == 'QUEUED' %}Bắt đầu làm{% else %}Món đã sẵn sàng{% endif %}</button></form>{% endif %}</article>{% empty %}{% include 'staff/empty.html' with icon='fire' text='Chưa có món trong cột này.' %}{% endfor %}</section>{% endfor %}</div>{% include 'admin/restaurant/_pagination.html' %}
+﻿{% load ui_vi %}
+{% include "admin/restaurant/_messages.html" %}
+{% include "admin/business/_kitchen_summary.html" %}
+<div class="staff-kitchen-board">
+  {% for column in kitchen_columns %}
+  <section class="staff-kitchen-column {{ column.code|lower }}" tabindex="0" aria-label="{{ column.label }}">
+    <h2>{{ column.label }} <small>{{ column.items|length }}/{{ column.total }} món</small></h2>
+    {% for item in column.items %}
+    <article class="kitchen-card" data-kitchen-item="{{ item.pk }}">
+      <div class="kitchen-card-heading">
+        <strong>{{ item.order.table.code|default:'Mang đi' }}</strong>
+        <a href="{% url 'admin_order_detail' item.order_id %}" title="{{ item.order.order_number }}">{{ item.order.display_number }}</a>
+      </div>
+      <h3>{{ item.item_name }} <span>× {{ item.quantity }}</span></h3>
+      <small>Gửi bếp {{ item.queued_at|date:"H:i · d/m/Y" }}{% if item.source == 'PREORDER' %} · Đặt trước{% elif item.extras.qr_submission %} · Gọi thêm qua QR{% else %} · {{ item.get_source_display }}{% endif %}</small>
+      {% if item.dispatch_employee %}<p>Phục vụ {{ item.dispatch_employee }}</p>{% endif %}
+      {% if item.note %}<p>{{ item.note }}</p>{% endif %}
+      {% if item.kitchen_status == 'PREPARING' and item.extras.demo_kitchen_due %}<progress max="{{ kitchen_seconds }}" value="0" data-kitchen-due="{{ item.extras.demo_kitchen_due }}" aria-label="Tiến độ mô phỏng"></progress>{% endif %}
+      {% if can_change and column.code == 'QUEUED' %}
+      <form method="post" action="{% url 'admin_kitchen_item_status' item.order_id item.pk %}{% if request.GET %}?{{ request.GET.urlencode }}{% endif %}">
+        {% csrf_token %}<input type="hidden" name="return_to" value="kitchen"><input type="hidden" name="status" value="READY">
+        <button class="primary-button kitchen-finish" type="submit">Xác nhận đã làm món</button>
+      </form>
+      {% endif %}
+      {% if item.can_mark_served %}
+      <form method="post" action="{% url 'admin_order_item_served' item.order_id item.pk %}{% if request.GET %}?{{ request.GET.urlencode }}{% endif %}">
+        {% csrf_token %}<input type="hidden" name="return_to" value="kitchen">
+        <button class="view-button" type="submit">Xác nhận đã phục vụ</button>
+      </form>
+      {% endif %}
+    </article>
+    {% empty %}<p class="kitchen-column-empty">Chưa có món.</p>{% endfor %}
+    {% if column.code == 'QUEUED' %}{% include 'admin/restaurant/_pagination.html' %}{% endif %}
+    {% if column.code == 'READY' and ready_page.has_other_pages %}<nav class="table-footer" aria-label="Trang chờ phục vụ">{% if ready_page.has_previous %}<a href="{% querystring ready_page=ready_page.previous_page_number %}">Trước</a>{% endif %}<span>Trang {{ ready_page.number }}/{{ ready_page.paginator.num_pages }}</span>{% if ready_page.has_next %}<a href="{% querystring ready_page=ready_page.next_page_number %}">Sau</a>{% endif %}</nav>{% endif %}
+    {% if column.code == 'SERVED' and served_page.has_other_pages %}<nav class="table-footer" aria-label="Trang đã phục vụ">{% if served_page.has_previous %}<a href="{% querystring served_page=served_page.previous_page_number %}">Trước</a>{% endif %}<span>Trang {{ served_page.number }}/{{ served_page.paginator.num_pages }}</span>{% if served_page.has_next %}<a href="{% querystring served_page=served_page.next_page_number %}">Sau</a>{% endif %}</nav>{% endif %}
+  </section>
+  {% endfor %}
+</div>

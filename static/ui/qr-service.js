@@ -3,6 +3,8 @@
     const queue = document.querySelector('[data-service-queue]');
     const root = status || queue;
     if (!root) return;
+    const useNgrokHeader = status && /iPhone|iPod/i.test(navigator.userAgent) &&
+        location.protocol === 'https:' && /^[a-z0-9-]+\.ngrok-free\.(dev|app)$/.test(location.hostname);
     let busy = false;
     let submitting = false;
     root.addEventListener('submit', (event) => {
@@ -20,7 +22,11 @@
         if (busy || submitting) return;
         busy = true;
         try {
-            const response = await fetch(status?.dataset.serviceStatus || location.href, { cache: 'no-store' });
+            const target = new URL(status?.dataset.serviceStatus || location.href, location.origin);
+            if (target.origin !== location.origin) return;
+            const headers = useNgrokHeader ? {'ngrok-skip-browser-warning': '1'} : {};
+            const response = await fetch(target, {cache: 'no-store', headers});
+            if (response.headers.get('ngrok-error-code') === 'ERR_NGROK_6024') return;
             if (!response.ok || response.redirected || submitting) return;
             const fragment = new DOMParser().parseFromString(await response.text(), 'text/html');
             if (submitting) return;
@@ -40,13 +46,13 @@
             busy = false;
         }
     }
-    const timer = setInterval(refresh, 6000);
+    let timer = setInterval(refresh, 6000);
     const socketPath = root.dataset.serviceSocket;
     let socket;
     let retry;
     let stopped = false;
     function connect() {
-        socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + socketPath);
+        socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + (document.body.dataset.workspacePrefix || '') + socketPath);
         socket.addEventListener('open', refresh);
         socket.addEventListener('message', refresh);
         socket.addEventListener('close', (event) => {
@@ -59,8 +65,13 @@
         clearInterval(timer);
         clearTimeout(retry);
         socket?.close();
-    }, { once: true });
+    });
     window.addEventListener('pageshow', (event) => {
-        if (event.persisted) location.reload();
+        if (!event.persisted) return;
+        stopped = false;
+        submitting = false;
+        timer = setInterval(refresh, 6000);
+        if (socketPath) connect();
+        refresh();
     });
 })();

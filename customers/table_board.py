@@ -22,7 +22,7 @@ def board(request):
     orders=list(order_query.select_related('customer','booking','table').prefetch_related('items__menu_item')) if can_orders else []
     can_details=has_capability(request.user,'customers.view_booking')
     booking_ids=ids  # table visibility permits non-PII availability, never customer detail.
-    query=Booking.objects.filter(table_id__in=booking_ids).select_related('deposit').order_by('start_time','pk')
+    query=Booking.objects.filter(Q(table_id__in=booking_ids) | Q(additional_tables__pk__in=booking_ids)).distinct().select_related('deposit', 'table').prefetch_related('additional_tables').order_by('start_time','pk')
     current=list(query.filter(start_time__lte=now,end_time__gt=now,status__in=['PENDING','PENDING_DEPOSIT','CONFIRMED']))
     upcoming=list(query.filter(start_time__gt=now,start_time__lte=now+timezone.timedelta(days=30)).exclude(status__in=['CANCELLED','COMPLETED'])[:200])
     if scope=='today':timeline=list(query.filter(date=today)[:200])
@@ -46,8 +46,8 @@ def board(request):
         allowed_open=has_capability(request.user,'customers.add_order') and has_capability(request.user,'customers.add_orderitem') and (not enabled() or get_role(request.user)!='STAFF' or b.table_id in own_ids)
         rows.append({'booking':safe(b),'table':table,'table_id':b.table_id,'status_label':b.get_status_display(),'deposit_label':hold,'active_hold':active(b) and b.end_time>now,'can_open':allowed_open and b.status=='CONFIRMED' and b.start_time<=now<b.end_time})
     for table in tables:
-        live=next((b for b in current if b.table_id==table.pk and active(b)),None)
-        future=next((b for b in upcoming if b.table_id==table.pk and active(b)),None)
+        live=next((b for b in current if table.pk in b.table_ids() and active(b)),None)
+        future=next((b for b in upcoming if table.pk in b.table_ids() and active(b)),None)
         table.live_order=by_order.get(table.pk);table.live_booking=safe(live) if live else None
         table.upcoming_booking=safe(future) if future else None
         table.service_assignment=by_assignment.get(table.pk)

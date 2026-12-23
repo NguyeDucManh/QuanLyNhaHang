@@ -36,8 +36,8 @@ class FinancialFixtures(OrderFixtures):
             items=[{'menu_item':self.menu,'quantity':2}],discount_amount='1.25',request_key=uuid.uuid4())
         transition_order(order.pk,'CONFIRMED',actor=self.staff)
         item=order.items.get()
-        transition_kitchen_item(order.pk,item.pk,'PREPARING',actor=self.staff)
-        transition_kitchen_item(order.pk,item.pk,'READY',actor=self.staff)
+        transition_kitchen_item(order.pk,item.pk,'PREPARING',actor=self.admin)
+        transition_kitchen_item(order.pk,item.pk,'READY',actor=self.admin)
         transition_order(order.pk,'COMPLETED',actor=self.staff)
         return issue_invoice(order.pk,actor=self.staff)
 
@@ -195,8 +195,8 @@ class Module05Tests(FinancialFixtures,TestCase):
                              items=[{'menu_item': self.menu, 'quantity': 1}], request_key=uuid.uuid4())
         transition_order(order.pk, 'CONFIRMED', actor=self.staff)
         item = order.items.get()
-        transition_kitchen_item(order.pk, item.pk, 'PREPARING', actor=self.staff)
-        transition_kitchen_item(order.pk, item.pk, 'READY', actor=self.staff)
+        transition_kitchen_item(order.pk, item.pk, 'PREPARING', actor=self.admin)
+        transition_kitchen_item(order.pk, item.pk, 'READY', actor=self.admin)
         transition_order(order.pk, 'COMPLETED', actor=self.staff)
         with patch('customers.realtime.broadcast_order') as broadcast:
             with self.captureOnCommitCallbacks(execute=True):

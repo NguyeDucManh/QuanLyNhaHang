@@ -29,9 +29,31 @@ def areas(request):
 @capability_required('customers.view_restauranttable')
 def tables(request):
     query = request.GET.get('q', '').strip()
-    rows = RestaurantTable.objects.select_related('area').filter(code__icontains=query)
+    from collections import defaultdict
+    from django.db.models import Prefetch
+    from django.utils import timezone
+    from .models import Order
+    from .rbac import scope_service_orders
+
+    rows = RestaurantTable.objects.select_related('area').filter(code__icontains=query).order_by('area__name', 'code')
+    if has_capability(request.user, 'customers.view_booking'):
+        now = timezone.now()
+        rows = rows.prefetch_related(Prefetch(
+            'bookings', queryset=Booking.objects.filter(end_time__gt=now,
+                status__in=('PENDING', 'CONFIRMED')).order_by('start_time'),
+            to_attr='upcoming_bookings',
+        ))
+    pagination = page_context(request, rows)
+    orders = defaultdict(list)
+    if has_capability(request.user, 'customers.view_order'):
+        active = Order.objects.filter(table_id__in=[table.pk for table in pagination],
+            status__in=('PENDING', 'CONFIRMED', 'PREPARING')).order_by('-pk')
+        for order in scope_service_orders(active, request.user):
+            orders[order.table_id].append(order)
+    for table in pagination:
+        table.active_orders = orders[table.pk]
     return render(request, 'admin/restaurant/tables.html', {
-        'pagination': page_context(request, rows), 'query': query, 'admin_page': 'tables',
+        'pagination': pagination, 'query': query, 'admin_page': 'tables',
         'can_add': has_capability(request.user, 'customers.add_restauranttable'),
         'can_change': has_capability(request.user, 'customers.change_restauranttable'),
         'can_manage_table_qr': has_capability(request.user, 'customers.change_restauranttable'),
@@ -49,8 +71,11 @@ def edit_resource(request, *, model, form_class, save, pk, permission, page, tit
             save(form)
         except ValidationError as exc:
             form.add_error(None, exc)
-        except IntegrityError:
-            form.add_error(None, 'Tên hoặc mã đã tồn tại. Vui lòng kiểm tra lại.')
+        except IntegrityError as exc:
+            if getattr(exc.__cause__, 'sqlstate', None) == '23505':
+                form.add_error(None, 'Dữ liệu đã trùng với bản ghi khác. Vui lòng kiểm tra lại.')
+            else:
+                form.add_error(None, 'Không thể lưu vì dữ liệu không đáp ứng ràng buộc. Vui lòng kiểm tra lại.')
         else:
             messages.success(request, 'Đã lưu thay đổi.')
             return redirect(destination)
@@ -133,9 +158,14 @@ def booking_monitor(request):
     selected_area = request.GET.get('area', '')
     area_rows = Area.objects.filter(is_active=True).order_by('name')
     filters = {'table__area_id': int(selected_area)} if selected_area.isascii() and selected_area.isdecimal() and len(selected_area) <= 18 else {}
-    rows = list(Booking.objects.filter(start_time__lt=end, end_time__gt=start, **filters).select_related(
-        'table', 'deposit', 'user', 'service_order', 'visit',
-    ).prefetch_related('service_assignments__work_schedule__employee').order_by('start_time', 'pk'))
+    bookings = Booking.objects.filter(start_time__lt=end, end_time__gt=start)
+    if filters:
+        from django.db.models import Q
+        area_id = filters['table__area_id']
+        bookings = bookings.filter(Q(table__area_id=area_id) | Q(additional_tables__area_id=area_id)).distinct()
+    rows = list(bookings.select_related(
+        'table__area', 'deposit', 'user', 'service_order', 'visit',
+    ).prefetch_related('additional_tables', 'service_assignments__work_schedule__employee').order_by('start_time', 'pk'))
     by_table = defaultdict(list)
     now = timezone.now()
     try:
@@ -175,12 +205,35 @@ def booking_monitor(request):
             visit = getattr(order.booking, 'visit', None)
             order.monitor_started = visit.occurred_at if visit and visit.state == 'CHECKED_IN' else order.created_at
             orders_by_table[order.table_id].append(order)
+    from .booking_advanced_service import can_check_in
+    from .rbac import scope_service_orders
+    from .table_assignment_service import staff_table_ids
+    allow_arrival = can_check_in(request.user)
+    assigned_tables = staff_table_ids(request.user) if allow_arrival else None
+    if assigned_tables is not None:
+        assigned_tables = set(assigned_tables)
+    linked_order_ids = set(scope_service_orders(Order.objects.filter(
+        booking_id__in=[booking.pk for booking in rows],
+    ), request.user).values_list('pk', flat=True)) if show_orders else set()
     for booking in rows:
         booking.monitor_assignment = next((row for row in booking.service_assignments.all() if row.revoked_at is None), None)
         booking.monitor_assignee = booking.monitor_assignment.work_schedule.employee if booking.monitor_assignment else None
         deposit = getattr(booking, 'deposit', None)
         booking.monitor_expired = bool(booking.status == 'PENDING_DEPOSIT' and deposit and deposit.expires_at <= now)
-        by_table[booking.table_id].append(booking)
+        visit = getattr(booking, 'visit', None)
+        order = getattr(booking, 'service_order', None)
+        checked_in = visit is not None and visit.state == 'CHECKED_IN'
+        booking.monitor_order = order if checked_in and order and order.pk in linked_order_ids else None
+        booking.monitor_can_check_in = (
+            allow_arrival and booking.status == 'CONFIRMED' and booking.table_id
+            and booking.table.is_active and booking.table.area.is_active and booking.table.status != 'MAINTENANCE'
+            and (assigned_tables is None or set(booking.table_ids()).issubset(assigned_tables))
+            and (not visit or (checked_in and (not order or order.status == 'PENDING')))
+            and booking.start_time <= now < booking.end_time
+            and (not deposit or (deposit.status == 'SUCCEEDED' and not deposit.reconciliation_required))
+        )
+        for table_id in booking.table_ids():
+            by_table[table_id].append(booking)
     areas = defaultdict(list)
     tables = RestaurantTable.objects.filter(is_active=True, area__is_active=True).select_related('area')
     if filters:

@@ -1,6 +1,29 @@
 /* Read-only invalidation over existing Channels groups, plus bounded polling. */
 (()=>{'use strict';
  const root=document.querySelector('[data-control-center]');if(!root)return;
+ const form = root.querySelector('#report-period');
+ if (form) {
+  const select = form.elements.period;
+  const fields = [...form.querySelectorAll('[data-period-field]')];
+  function updateFields() {
+   for (const field of fields) {
+    const input = field.querySelector('input');
+    const visible = input.name === 'report_date' ? select.value === 'day' : select.value === 'custom';
+    field.hidden = input.disabled = !visible;
+    input.required = visible;
+   }
+  }
+  for (const field of fields) {
+   const input = field.querySelector('input');
+   const display = field.querySelector('[data-date-display]');
+   input.addEventListener('input', () => {
+    display.textContent = input.value ? input.value.split('-').reverse().join('/') : 'dd/mm/yyyy';
+   });
+   input.addEventListener('click', () => { if (input.showPicker) input.showPicker(); });
+  }
+  select.addEventListener('change', updateFields);
+  updateFields();
+ }
  const content=root.querySelector('[data-control-content]'),status=root.querySelector('[data-connection]'),stamp=root.querySelector('[data-update-time]');
  let busy=false,socket=null,retry=null,closed=false;
  const format=new Intl.NumberFormat('vi-VN',{notation:'compact',maximumFractionDigits:1});
@@ -36,7 +59,7 @@
   }catch{mode('Mất kết nối · giữ dữ liệu lần cuối','poll');stamp.textContent='Chưa làm mới được; số liệu có thể đã cũ.';}
   finally{busy=false;button.disabled=false;}
  }
- function connect(){if(closed)return;try{socket=new WebSocket(`${location.protocol==='https:'?'wss:':'ws:'}//${location.host}/ws/management/control/`);
+ function connect(){if(closed)return;try{socket=new WebSocket(`${location.protocol==='https:'?'wss:':'ws:'}//${location.host}${document.body.dataset.workspacePrefix || ''}/ws/management/control/`);
   socket.onopen=()=>{mode('Đã kết nối trực tiếp','ws');refresh();};socket.onmessage=e=>{try{if(JSON.parse(e.data).type==='control.updated')refresh();}catch{}};
   socket.onclose=e=>{mode('Định kỳ mỗi 15 giây','poll');if(e.code===4403){content.replaceChildren();closed=true;mode('Quyền truy cập đã thay đổi','poll');return;}if(!closed)retry=setTimeout(connect,10000);};socket.onerror=()=>socket.close();
  }catch{mode('Định kỳ mỗi 15 giây','poll');retry=setTimeout(connect,10000);}}

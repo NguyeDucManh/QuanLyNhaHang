@@ -100,3 +100,15 @@ class StaticDeliveryTests(TestCase):
 class HealthDatabaseTests(TestCase):
     def test_health_checks_real_test_database(self):
         self.assertJSONEqual(self.client.get('/healthz/').content, {'status': 'ok'})
+
+    @override_settings(QUICK_TUNNEL=True, TABLE_QR_AUTO_CONFIRM=True)
+    def test_demo_readiness_reports_the_effective_runtime_setting(self):
+        response = self.client.get('/healthz/?readiness=1')
+        payload = response.json()
+        self.assertIs(payload['qr_auto_confirm'], True)
+        self.assertTrue(payload['instance'])
+        self.assertEqual(response['Cache-Control'], 'no-store')
+        with override_settings(TABLE_QR_AUTO_CONFIRM=False):
+            self.assertIs(self.client.get('/healthz/?readiness=1').json()['qr_auto_confirm'], False)
+        with override_settings(QUICK_TUNNEL=False):
+            self.assertEqual(self.client.get('/healthz/?readiness=1').json(), {'status': 'ok'})

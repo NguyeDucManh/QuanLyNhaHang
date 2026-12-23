@@ -8,8 +8,8 @@
     <div><small>Đơn đang phục vụ</small><strong>{{ operations.active_orders }}</strong></div>
     {% if operations.kitchen %}
     <div><small>Chờ chế biến</small><strong>{{ operations.kitchen.queued }}</strong></div>
-    <div><small>Đang chế biến</small><strong>{{ operations.kitchen.preparing }}</strong></div>
-    <div><small>Sẵn sàng</small><strong>{{ operations.kitchen.ready }}</strong></div>
+    <div><small>Chờ phục vụ</small><strong>{{ operations.kitchen.ready }}</strong></div>
+    <div><small>Đã phục vụ</small><strong>{{ operations.kitchen.served }}</strong></div>
     {% endif %}
   </div>
   {% if operations.assigned_tables %}

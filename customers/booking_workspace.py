@@ -8,21 +8,21 @@ from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.http import require_GET
 from .forms import BookingForm
-from .models import Booking, BookingVisit, Order, RestaurantTable
-from .booking_service import booking_window, overlapping_bookings
+from .models import Booking, Order, RestaurantTable
+from .booking_service import booking_window, held_table_ids, overlapping_bookings
 
 
 def current_floor():
     from .order_service import ACTIVE_ORDER_STATUSES
 
     now = timezone.now()
-    reserved = set(overlapping_bookings(now, now + timezone.timedelta(microseconds=1))
-                   .values_list('table_id', flat=True))
+    reserved = held_table_ids(overlapping_bookings(now, now + timezone.timedelta(microseconds=1)))
     serving = set(Order.objects.filter(table_id__isnull=False, status__in=ACTIVE_ORDER_STATUSES)
                   .filter(Q(booking__isnull=True) | Q(booking__start_time__lte=now, booking__end_time__gt=now))
                   .values_list('table_id', flat=True))
-    serving.update(BookingVisit.objects.filter(state='CHECKED_IN', booking__status='CONFIRMED',
-                                               booking__end_time__gt=now).values_list('booking__table_id', flat=True))
+    serving.update(held_table_ids(Booking.objects.filter(
+        visit__state='CHECKED_IN', status='CONFIRMED', end_time__gt=now,
+    )))
     return serving, reserved
 
 
@@ -68,13 +68,33 @@ class ManagerBookingForm(BookingForm):
 def booking_panel(request,queryset,*,customer=False):
     tab=request.GET.get('tab','today' if not customer else 'upcoming')
     valid={'today','upcoming','history','cancelled','completed'}
+    if customer:
+        valid.add('serving')
     if tab not in valid:tab='today' if not customer else 'upcoming'
     today=timezone.localdate()
-    queryset=queryset.select_related('user','table__area','service_order__invoice','deposit').prefetch_related('preorder_items', 'service_order__invoice__payments')
+    queryset=queryset.select_related('user','table__area','service_order__invoice','deposit').prefetch_related('additional_tables', 'preorder_items', 'service_order__invoice__payments')
+    if customer:
+        from django.db.models import Case, CharField, Value, When
+        from .order_service import ACTIVE_ORDER_STATUSES
+
+        queryset = queryset.select_related('visit').annotate(customer_state=Case(
+            When(status='CANCELLED', then=Value('cancelled')),
+            When(Q(status='COMPLETED') | Q(service_order__status='COMPLETED'), then=Value('completed')),
+            When(Q(status='CONFIRMED', visit__state='CHECKED_IN') & (
+                Q(service_order__status__in=ACTIVE_ORDER_STATUSES)
+                | Q(service_order__isnull=True, end_time__gt=timezone.now())
+            ), then=Value('serving')),
+            When(status='CONFIRMED', then=Value('confirmed')),
+            default=Value('pending'), output_field=CharField(),
+        ))
     if tab=='today':queryset=queryset.filter(date=today)
-    elif tab=='upcoming':queryset=queryset.filter(date__gte=today,status__in=['PENDING','CONFIRMED','PENDING_DEPOSIT'])
+    elif tab=='upcoming':
+        queryset=queryset.filter(date__gte=today,status__in=['PENDING','CONFIRMED','PENDING_DEPOSIT'])
+        if customer:
+            queryset = queryset.filter(customer_state__in=('confirmed', 'pending'))
+    elif tab=='serving':queryset=queryset.filter(customer_state='serving')
     elif tab=='cancelled':queryset=queryset.filter(status='CANCELLED')
-    elif tab=='completed':queryset=queryset.filter(status='COMPLETED')
+    elif tab=='completed':queryset=queryset.filter(**({'customer_state':'completed'} if customer else {'status':'COMPLETED'}))
     elif not customer:queryset=queryset.filter(Q(end_time__lte=timezone.now())|Q(status__in=['CANCELLED','COMPLETED']))
     status=request.GET.get('status','');query=request.GET.get('q','').strip()[:100]
     if status in Booking.Status.values:queryset=queryset.filter(status=status)
@@ -87,7 +107,7 @@ def booking_panel(request,queryset,*,customer=False):
     pagination=Paginator(queryset.order_by('date','time','pk') if tab in {'today','upcoming'} else queryset.order_by('-date','-time','-pk'),15).get_page(request.GET.get('page'))
     from .booking_service import TRANSITIONS
     rows=[{'booking':b,'transitions':[(s,Booking.Status(s).label) for s in TRANSITIONS.get(b.status,())]} for b in pagination]
-    tabs=[('upcoming','Sắp tới'),('completed','Đã hoàn thành'),('cancelled','Đã hủy'),('history','Lịch sử')] if customer else [('today','Hôm nay'),('upcoming','Sắp tới'),('history','Lịch sử'),('cancelled','Đã hủy')]
+    tabs=[('upcoming','Sắp tới'),('serving','Đang phục vụ'),('completed','Đã hoàn thành'),('cancelled','Đã hủy'),('history','Lịch sử')] if customer else [('today','Hôm nay'),('upcoming','Sắp tới'),('history','Lịch sử'),('cancelled','Đã hủy')]
     return {'booking_tab':tab,'booking_tabs':tabs,'workspace_rows':rows,'booking_pagination':pagination,'booking_query':query,'booking_status':status,'booking_statuses':Booking.Status.choices}
 
 @require_GET
@@ -101,10 +121,12 @@ def availability(request):
             date = fields['date'].clean(request.GET['date'])
             time = fields['time'].clean(request.GET['time'])
             guests = fields['guests'].clean(request.GET['guests'])
-            if not 1 <= guests <= 20:
-                raise ValidationError('Chọn từ 1 đến 20 khách.')
-            start, end = booking_window(date, time)
-            reserved = set(overlapping_bookings(start, end).values_list('table_id', flat=True))
+            group = request.GET.get('group') == '1'
+            if not 1 <= guests <= (32767 if group else 20):
+                raise ValidationError('Số khách không hợp lệ.')
+            duration = forms.IntegerField(required=False).clean(request.GET.get('duration'))
+            start, end = booking_window(date, time, duration=duration)
+            reserved = held_table_ids(overlapping_bookings(start, end))
         area=fields['preferred_area'].clean(request.GET.get('preferred_area'))
         serving, _ = current_floor()
         tables = RestaurantTable.objects.select_related('area').order_by('area__name', 'code')
@@ -117,11 +139,11 @@ def availability(request):
             current = table_state(table, serving)
             rows.append({'id': table.pk, 'area': table.area.name, 'code': table.code,
                          'capacity': table.capacity, 'slot': slot if has_slot else current, 'current': current,
-                         'selectable': has_slot and slot == 'available' and table.capacity >= guests})
+                         'selectable': has_slot and slot == 'available' and (group or table.capacity >= guests)})
         available = any(row['selectable'] for row in rows)
         response = JsonResponse({'available': available, 'tables': rows, 'message':
             'Chọn ngày, giờ và số khách để đặt bàn.' if not has_slot else
-            'Chọn một bàn còn trống trong khung giờ này.' if available else 'Không còn bàn phù hợp trong khung giờ đã chọn.'})
+            'Chọn bàn còn trống trong khung giờ này.' if available else 'Không còn bàn phù hợp trong khung giờ đã chọn.'})
         response['Cache-Control'] = 'no-store'
         return response
     except ValidationError as error:return JsonResponse({'available':False,'message':' '.join(error.messages)},status=400)

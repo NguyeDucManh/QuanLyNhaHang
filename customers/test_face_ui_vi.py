@@ -36,7 +36,7 @@ class VietnamesePresentationTests(SimpleTestCase):
         with override_settings(TIME_ZONE='UTC'):self.assertEqual(ui_vi(value),'14/10/2026 10:19:14')
         self.assertEqual(ui_vi(value.isoformat()),'14/10/2026 10:19:14')
     def test_hr_form_labels_are_vietnamese(self):
-        self.assertEqual(EmployeeForm.base_fields['employee_code'].label,'Mã nhân viên');self.assertEqual(EmployeeForm.base_fields['base_salary'].label,'Lương cơ bản');self.assertEqual(PayrollForm.base_fields['bonus'].label,'Thưởng');self.assertEqual(ShiftForm.base_fields['start_time'].label,'Giờ bắt đầu')
+        self.assertEqual(EmployeeForm.base_fields['employee_code'].label,'Mã nhân viên');self.assertNotIn('base_salary',EmployeeForm.base_fields);self.assertEqual(PayrollForm.base_fields['period'].label,'Kỳ lương');self.assertNotIn('bonus',PayrollForm.base_fields);self.assertEqual(ShiftForm.base_fields['start_time'].label,'Giờ bắt đầu')
     def test_internal_face_audit_reason_is_presentation_only(self):
         self.assertEqual(ui_message('Verification only; no Attendance written'),'Chỉ kiểm tra nhận diện; không ghi chấm công.')
 

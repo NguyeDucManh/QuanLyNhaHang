@@ -16,18 +16,15 @@ ComboForm=model_form(Combo,['name','description','price','is_active'])
 ComboItemForm=model_form(ComboItem,['combo','menu_item','quantity'])
 RestaurantInfoForm=model_form(RestaurantInfo,['name','description','address','phone','email','opening_time','closing_time','latitude','longitude','is_active'])
 PositionForm=model_form(Position,['name','description','is_active'])
-EmployeeForm=model_form(Employee,['user','employee_code','full_name','phone','position','hire_date','employment_status','base_salary','is_active'])
+EmployeeForm=model_form(Employee,['user','employee_code','full_name','phone','position','hire_date','employment_status','is_active'])
 ShiftForm=model_form(Shift,['name','start_time','end_time','required_staff','required_position','is_active'])
 ScheduleForm=model_form(WorkSchedule,['employee','shift','work_date','note'])
 AttendanceForm=model_form(Attendance,['work_schedule','check_in_time','check_out_time','status','note'])
-PeriodForm=model_form(PayrollPeriod,['name','start_date','end_date','standard_hours','overtime_multiplier'])
+PeriodForm=model_form(PayrollPeriod,['name','start_date','end_date'])
 
 class PayrollForm(forms.Form):
     employee=forms.ModelChoiceField(Employee.objects.all(),label='Nhân viên')
     period=forms.ModelChoiceField(PayrollPeriod.objects.all(),label='Kỳ lương')
-    allowance=forms.DecimalField(min_value=0,max_digits=14,decimal_places=2,initial=0,label='Phụ cấp')
-    bonus=forms.DecimalField(min_value=0,max_digits=14,decimal_places=2,initial=0,label='Thưởng')
-    deduction=forms.DecimalField(min_value=0,max_digits=14,decimal_places=2,initial=0,label='Khấu trừ')
 
 class ReviewForm(forms.Form):
     menu_item=forms.IntegerField(min_value=1)

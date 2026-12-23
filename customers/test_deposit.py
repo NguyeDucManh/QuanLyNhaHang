@@ -18,7 +18,7 @@ from .order_service import create_order,open_order_from_booking,transition_order
 from .payment_service import issue_invoice,create_payment,confirm_payment
 
 
-@override_settings(BOOKING_DEPOSIT_REQUIRED=True, STRIPE_SECRET_KEY='sk_test_unit_fixture',STRIPE_WEBHOOK_SECRET='whsec_unit_fixture')
+@override_settings(BOOKING_DEPOSIT_REQUIRED=True, MEMBERSHIP_DISCOUNTS_ENABLED=True, TABLE_QR_AUTO_CONFIRM=False, STRIPE_SECRET_KEY='sk_test_unit_fixture',STRIPE_WEBHOOK_SECRET='whsec_unit_fixture')
 class DepositTests(BusinessData,TestCase):
     @classmethod
     def setUpTestData(cls): cls.initialize();cls.menu.price=1000000;cls.menu.save()
@@ -45,6 +45,41 @@ class DepositTests(BusinessData,TestCase):
     def test_online_pending_and_snapshot(self):
         b=self.booking();self.assertEqual(b.status,'PENDING_DEPOSIT');self.assertEqual(b.deposit.amount,200000);self.assertEqual(b.deposit.remaining_estimated_amount,800000)
 
+    def test_paid_online_booking_without_preorder_opens_an_empty_service_order(self):
+        from .booking_advanced_service import mark_arrival
+
+        booking = self.booking(food_cart={})
+        self.assertEqual(self.webhook(self.event(booking)).status_code, 200)
+        now = timezone.now()
+        Booking.objects.filter(pk=booking.pk).update(start_time=now-timedelta(minutes=5),
+                                                     end_time=now+timedelta(hours=1))
+        mark_arrival(booking.pk, actor=self.admin, state='CHECKED_IN')
+        order = Order.objects.get(booking=booking)
+        self.assertEqual(order.status, 'CONFIRMED')
+        self.assertFalse(order.items.exists())
+
+    def test_monitor_arrival_validates_table_and_replaces_button_with_order(self):
+        booking = self.paid()
+        now = timezone.now()
+        Booking.objects.filter(pk=booking.pk).update(start_time=now-timedelta(minutes=5),
+                                                     end_time=now+timedelta(hours=1))
+        self.client.force_login(self.manager)
+        monitor = reverse('booking_monitor')
+        endpoint = reverse('booking_operations', args=[booking.pk])
+        self.assertContains(self.client.get(monitor), 'data-booking-monitor-arrival')
+        wrong = {'action': 'CHECKED_IN', 'monitor_table': booking.table_id + 1000}
+        self.assertContains(self.client.post(endpoint, wrong, follow=True), 'Bàn của lượt đặt đã thay đổi')
+        self.assertFalse(Order.objects.filter(booking=booking).exists())
+        payload = {'action': 'CHECKED_IN', 'monitor_table': booking.table_id}
+        for _ in range(2):
+            response = self.client.post(endpoint, payload, follow=True, HTTP_X_REALTIME_PARTIAL='1')
+            self.assertContains(response, 'Xem đơn hàng')
+            self.assertNotContains(response, 'data-booking-monitor-arrival')
+        self.assertEqual(Order.objects.filter(booking=booking, status='CONFIRMED').count(), 1)
+        self.assertEqual(BookingVisit.objects.filter(booking=booking, state='CHECKED_IN').count(), 1)
+        booking.table.refresh_from_db()
+        self.assertEqual(booking.table.status, 'OCCUPIED')
+
     def test_qr_uses_the_paid_booking_order_and_preserves_deposit(self):
         booking = self.paid()
         now = timezone.now()
@@ -54,9 +89,15 @@ class DepositTests(BusinessData,TestCase):
         with self.assertRaises(ValidationError):
             create_order(actor=self.admin, customer=self.customer, table=booking.table,
                          order_type=Order.Type.DINE_IN, items=[], request_key=uuid.uuid4(), open_qr_session=True)
-        order = open_order_from_booking(booking.pk, actor=self.admin)
-        transition_order(order.pk, 'CONFIRMED', actor=self.admin)
+        from .booking_advanced_service import mark_arrival
+        mark_arrival(booking.pk, actor=self.admin, state='CHECKED_IN')
+        order = Order.objects.get(booking=booking, status='CONFIRMED')
         self.client.force_login(self.customer)
+        mine = reverse('customer_booking')
+        self.assertNotContains(self.client.get(mine, {'view': 'mine'}), f'booking-mine-title-{booking.pk}')
+        serving = self.client.get(mine, {'view': 'mine', 'tab': 'serving'})
+        self.assertContains(serving, reverse('table_qr_order', args=[order.pk]))
+        self.assertNotContains(serving, reverse('customer_booking_cancel', args=[booking.pk]))
         self.client.get(reverse('table_qr_scan', args=[booking.table.qr_token]))
         self.client.post(reverse('update_cart', args=[self.menu.pk]), {'quantity': 1})
         key = self.client.get('/cart/').context['qr_checkout']
@@ -64,15 +105,20 @@ class DepositTests(BusinessData,TestCase):
                              reverse('table_qr_order', args=[order.pk]))
         self.assertEqual(Order.objects.filter(table=booking.table).count(), 1)
         for item in order.items.all():
-            transition_kitchen_item(order.pk, item.pk, 'PREPARING', actor=self.admin)
-            transition_kitchen_item(order.pk, item.pk, 'READY', actor=self.admin)
+            ready = transition_kitchen_item(order.pk, item.pk, 'READY', actor=self.admin)
+            self.assertIsNone(ready.preparing_at)
         transition_order(order.pk, 'COMPLETED', actor=self.admin)
         self.assertEqual(issue_invoice(order.pk, actor=self.admin).deposit_applied_amount, Decimal('200000'))
 
     @override_settings(TABLE_QR_AUTO_CONFIRM=True, MEMBERSHIP_DISCOUNTS_ENABLED=True)
     def test_qr_auto_checkout_requires_check_in_and_keeps_paid_booking(self):
-        from .models import BookingVisit
+        from .models import RecipeIngredient, StockMovement
+        from .rbac import assign_role
+        from django.contrib.auth import get_user_model
+        from django.test import Client
 
+        self.import_stock()
+        RecipeIngredient.objects.create(menu_item=self.menu, ingredient=self.fish, quantity_required=Decimal('.25'))
         booking = self.paid()
         now = timezone.now()
         Booking.objects.filter(pk=booking.pk).update(start_time=now - timedelta(minutes=10),
@@ -81,23 +127,63 @@ class DepositTests(BusinessData,TestCase):
         self.client.get(reverse('table_qr_scan', args=[booking.table.qr_token]))
         self.client.post(reverse('update_cart', args=[self.menu.pk]), {'quantity': 1})
         endpoint = reverse('table_qr_submit')
-        checkout = self.client.get('/cart/').context['qr_checkout']
-        self.assertContains(self.client.post(endpoint, {'checkout': checkout}, follow=True), 'xác nhận đã đến')
+        self.assertNotIn('qr_checkout', self.client.get('/cart/').context)
         self.assertFalse(Order.objects.filter(table=booking.table).exists())
-        BookingVisit.objects.create(booking=booking, state='CHECKED_IN', actor=self.admin)
-        receipt = self.client.post(endpoint, {'checkout': checkout}, follow=True)
-        self.assertContains(receipt, 'GỌI MÓN THÀNH CÔNG!')
+        staff = Client()
+        staff.force_login(self.manager)
+        arrival_url = reverse('booking_operations', args=[booking.pk])
+        self.assertContains(staff.get(arrival_url), 'Xác nhận khách đã đến')
+        self.assertRedirects(staff.post(arrival_url, {'action': 'CHECKED_IN'}), arrival_url)
+        self.assertRedirects(staff.post(arrival_url, {'action': 'CHECKED_IN'}), arrival_url)
         order = Order.objects.get(table=booking.table)
-        self.assertEqual(order.booking_id, booking.pk)
-        for item in order.items.all():
+        guest = Client()
+        scan_url = reverse('table_qr_scan', args=[booking.table.qr_token])
+        self.assertRedirects(guest.get(scan_url), reverse('login') + '?next=%2Fmenu%2F')
+        stranger = get_user_model().objects.create_user('other-booking-guest')
+        assign_role(stranger, 'CUSTOMER')
+        other = Client()
+        other.force_login(stranger)
+        other.get(reverse('table_qr_scan', args=[booking.table.qr_token]))
+        other.post(reverse('update_cart', args=[self.menu.pk]), {'quantity': 1})
+        self.assertNotIn('qr_checkout', other.get('/cart/').context)
+        self.assertEqual(other.get(reverse('table_qr_order', args=[order.pk])).status_code, 404)
+        preorder = order.items.get(source='PREORDER')
+        transition_kitchen_item(order.pk, preorder.pk, 'PREPARING', actor=self.admin)
+        transition_kitchen_item(order.pk, preorder.pk, 'READY', actor=self.admin)
+        checkout = self.client.get('/cart/').context['qr_checkout']
+        first = self.client.post(endpoint, {'checkout': checkout}, follow=True)
+        self.assertContains(first, 'GỌI MÓN THÀNH CÔNG!')
+        self.assertRedirects(self.client.post(endpoint, {'checkout': checkout}), first.redirect_chain[0][0])
+        self.assertEqual(order.items.count(), 2)
+        self.client.post(reverse('update_cart', args=[self.menu.pk]), {'quantity': 1})
+        checkout = self.client.get('/cart/').context['qr_checkout']
+        self.assertContains(self.client.post(endpoint, {'checkout': checkout}, follow=True), 'GỌI MÓN THÀNH CÔNG!')
+        self.assertEqual(order.items.count(), 3)
+        preorder.refresh_from_db()
+        self.assertEqual(preorder.kitchen_status, 'READY')
+        for item in order.items.exclude(pk=preorder.pk):
             transition_kitchen_item(order.pk, item.pk, 'PREPARING', actor=self.admin)
             transition_kitchen_item(order.pk, item.pk, 'READY', actor=self.admin)
         transition_order(order.pk, 'COMPLETED', actor=self.admin)
         invoice = issue_invoice(order.pk, actor=self.admin)
-        self.assertEqual(invoice.discount_amount, Decimal('60000'))
-        self.assertEqual(invoice.balance_due, Decimal('1740000'))
+        self.assertEqual(StockMovement.objects.filter(order=order, movement_type='ORDER_USAGE').count(), 3)
+        self.assertEqual(invoice.discount_amount, Decimal('90000'))
+        self.assertEqual(invoice.balance_due, Decimal('2710000'))
         self.assertEqual(invoice.deposit_applied_amount, Decimal('200000'))
         self.assertEqual(issue_invoice(order.pk, actor=self.admin).pk, invoice.pk)
+        booking.table.refresh_from_db()
+        self.assertEqual(booking.table.status, 'OCCUPIED')
+        payment = create_payment(invoice_id=invoice.pk, actor=self.admin, payment_method='CASH',
+                                 request_key=uuid.uuid4())
+        confirm_payment(payment.pk, actor=self.admin)
+        booking.table.refresh_from_db()
+        self.assertEqual(booking.table.status, 'AVAILABLE')
+        self.assertNotIn('qr_checkout', self.client.get('/cart/').context)
+        paid_page = self.client.get(reverse('table_qr_order', args=[order.pk]))
+        self.assertEqual(paid_page.context['qr_balance_due'], 0)
+        self.assertFalse(paid_page.context['can_add'])
+        from .settled_sales import recognized_revenue
+        self.assertEqual(recognized_revenue(source='real'), invoice.total_amount)
 
     @override_settings(MEMBERSHIP_DISCOUNTS_ENABLED=True)
     def test_discount_snapshot_is_applied_before_verified_deposit(self):
@@ -117,6 +203,28 @@ class DepositTests(BusinessData,TestCase):
         self.assertEqual(issue_invoice(invoice.order_id, actor=self.admin).pk, invoice.pk)
         previous.refresh_from_db()
         self.assertEqual(previous.total_amount, Decimal('970000'))
+    def test_report_separates_deposit_cash_and_refund(self):
+        from .membership_service import record_refund
+        from .report_service import confirmed_invoice_receipts, sales_report
+
+        invoice = self.final_invoice(self.paid())
+        payment = create_payment(invoice_id=invoice.pk, actor=self.admin, payment_method='CASH',
+                                 amount=invoice.balance_due, request_key=uuid.uuid4())
+        confirm_payment(payment.pk, actor=self.admin)
+        day = timezone.localdate()
+        for refund in (Decimal('0'), Decimal('100000')):
+            if refund:
+                record_refund(invoice.pk, amount=refund, reference='REPORT-REFUND',
+                              reason='Đã đối soát trong dữ liệu kiểm thử', actor=self.admin)
+            indicators, tables = sales_report(self.admin, day, day)
+            self.assertEqual(indicators[0][1], invoice.total_amount - refund)
+            self.assertEqual(invoice.deposit_applied_amount, 200000)
+            self.assertEqual(confirmed_invoice_receipts((day, day)).get().amount, invoice.balance_due)
+            self.assertEqual(tables[0][2][-1], ('', 'Tổng cộng', 1, invoice.total_amount - refund))
+            self.client.force_login(self.admin)
+            dashboard = self.client.get(reverse('admin_home'), {'control_data': 1}).json()
+            self.assertEqual(Decimal(dashboard['finance']['recognized_revenue']), invoice.total_amount - refund)
+
     def test_checkout_error_logs_metadata_without_exception_secrets(self):
         b=self.booking();self.client.force_login(self.customer)
         error=stripe.PermissionError('sensitive response sk_test_never_log',code='permission_missing',http_status=403,headers={'request-id':'req_safe123'})
@@ -173,6 +281,78 @@ class DepositTests(BusinessData,TestCase):
     @override_settings(BOOKING_DEPOSIT_TYPE='PERCENT',BOOKING_DEPOSIT_VALUE='20',BOOKING_DEPOSIT_MINIMUM='100000')
     def test_percentage_and_no_preorder(self):
         self.assertEqual(deposit_amount(Decimal('1000000')),200000);self.assertEqual(deposit_amount(0),100000)
+
+    @override_settings(BOOKING_DEPOSIT_TYPE='FIXED', BOOKING_DEPOSIT_VALUE='275000')
+    def test_online_booking_with_retry_key_uses_configured_deposit(self):
+        from datetime import time
+        from uuid import uuid4
+
+        params = dict(user=self.customer, name='Khách đặt bàn', phone='0912345678',
+                      date=timezone.localdate() + timedelta(days=1), time=time(18),
+                      guests=2, online=True, online_request_key=uuid4())
+        booking = create_booking(**params)
+        self.assertEqual(booking.deposit.amount, Decimal('275000'))
+        self.assertEqual(create_booking(**params).pk, booking.pk)
+
+    @override_settings(BOOKING_DEPOSIT_TYPE='FIXED', BOOKING_DEPOSIT_VALUE='200000')
+    def test_group_booking_stripe_qr_and_single_invoice(self):
+        from .booking_advanced_service import mark_arrival
+        from .table_qr import open_orders
+
+        primary = RestaurantTable.objects.first()
+        extra = RestaurantTable.objects.create(area=primary.area, code='GROUP-EXTRA', capacity=4)
+        third = RestaurantTable.objects.create(area=primary.area, code='GROUP-THIRD', capacity=4)
+        booking = self.booking(selected_tables=[extra, primary, third], guests=8, online_request_key=uuid.uuid4())
+        self.assertEqual(set(booking.table_ids()), {primary.pk, extra.pk, third.pk})
+        self.assertEqual(booking.deposit.amount, Decimal('600000'))
+        for table in (primary, extra, third):
+            self.assertTrue(overlaps(table.pk, booking.start_time, booking.end_time))
+        self.assertEqual(self.webhook(self.event(booking)).status_code, 200)
+        now = timezone.now()
+        Booking.objects.filter(pk=booking.pk).update(start_time=now - timedelta(minutes=1), end_time=now + timedelta(hours=1))
+        mark_arrival(booking.pk, actor=self.admin, state='CHECKED_IN', expected_table_id=extra.pk)
+        booking.refresh_from_db()
+        order = booking.service_order
+        self.assertEqual(open_orders(extra, self.customer).get().pk, order.pk)
+        self.assertFalse(open_orders(third, self.manager).exists())
+        with self.assertRaisesMessage(ValidationError, 'đang thuộc nhóm'):
+            self.order(table=extra, order_type=Order.Type.DINE_IN)
+        self.client.force_login(self.customer)
+        self.client.get(reverse('table_qr_scan', args=[extra.qr_token]))
+        self.client.post(reverse('update_cart', args=[self.menu.pk]), {'quantity': 1})
+        payload = {'checkout': self.client.get('/cart/').context['qr_checkout']}
+        url = reverse('table_qr_submit')
+        self.assertEqual(self.client.post(url, payload).status_code, 302)
+        self.assertEqual(self.client.post(url, payload).status_code, 302)
+        self.assertEqual(TableOrderSubmission.objects.get(order=order).table_id, extra.pk)
+        self.assertEqual(order.items.get(source='DIRECT').extras['service_table_code'], extra.code)
+        for line in order.items.all():
+            transition_kitchen_item(order.pk, line.pk, 'READY', actor=self.admin)
+        transition_order(order.pk, 'COMPLETED', actor=self.admin)
+        invoice = issue_invoice(order.pk, actor=self.admin)
+        self.assertEqual(invoice.deposit_applied_amount, Decimal('600000'))
+        payment = create_payment(invoice_id=invoice.pk, actor=self.admin, payment_method='CASH', request_key=uuid.uuid4())
+        confirm_payment(payment.pk, actor=self.admin)
+        self.assertFalse(open_orders(extra, self.customer).exists())
+        self.assertEqual(Order.objects.filter(booking=booking).count(), 1)
+        self.assertEqual(RestaurantTable.objects.filter(pk__in=booking.table_ids(), status='AVAILABLE').count(), 3)
+
+    def test_late_group_deposit_does_not_reclaim_held_tables(self):
+        primary = RestaurantTable.objects.first()
+        extra = RestaurantTable.objects.create(area=primary.area, code='GROUP-LATE', capacity=4)
+        booking = self.booking(selected_tables=[primary, extra], guests=6)
+        attempt = self.attempt(booking)
+        BookingDeposit.objects.filter(pk=booking.deposit.pk).update(expires_at=timezone.now() - timedelta(seconds=1))
+        expire_booking(booking.pk)
+        for table in (primary, extra):
+            self.assertFalse(overlaps(table.pk, booking.start_time, booking.end_time))
+        replacement = self.booking(selected_tables=[primary, extra], guests=6)
+        self.assertEqual(self.webhook(self.event(booking, attempt)).status_code, 200)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, 'CANCELLED')
+        self.assertTrue(booking.deposit.reconciliation_required)
+        replacement.refresh_from_db()
+        self.assertEqual(replacement.status, 'PENDING_DEPOSIT')
     @override_settings(BOOKING_DEPOSIT_TYPE='PERCENT',BOOKING_DEPOSIT_VALUE='101')
     def test_invalid_percentage(self):
         with self.assertRaises(ValidationError):self.booking()
@@ -268,14 +448,14 @@ class DepositTests(BusinessData,TestCase):
     def test_cancel_url_does_not_cancel_booking(self):
         b=self.booking();self.client.force_login(self.customer);self.assertContains(self.client.get(reverse('booking_deposit',args=[b.pk]),{'cancelled':'1'}),'Thanh toán chưa hoàn tất');self.assertEqual(Booking.objects.get(pk=b.pk).status,'PENDING_DEPOSIT')
     def test_final_invoice_deduction(self):
-        invoice=self.final_invoice(self.paid());self.assertEqual((invoice.total_amount,invoice.deposit_applied_amount,invoice.balance_due),(1000000,200000,800000))
-        payment=create_payment(invoice_id=invoice.pk,actor=self.admin,payment_method='CASH',request_key=uuid.uuid4());self.assertEqual(payment.amount,800000)
-        confirm_payment(payment.pk,actor=self.admin);self.assertEqual(self.customer.loyalty.points_balance,100)
+        invoice=self.final_invoice(self.paid());self.assertEqual((invoice.total_amount,invoice.deposit_applied_amount,invoice.balance_due),(970000,200000,770000))
+        payment=create_payment(invoice_id=invoice.pk,actor=self.admin,payment_method='CASH',request_key=uuid.uuid4());self.assertEqual(payment.amount,770000)
+        confirm_payment(payment.pk,actor=self.admin);self.assertEqual(self.customer.loyalty.points_balance,97)
     def test_invoice_retry_applies_once(self):
-        invoice=self.final_invoice(self.paid());self.assertEqual(issue_invoice(invoice.order_id,actor=self.admin).pk,invoice.pk);self.assertEqual(invoice.balance_due,800000)
+        invoice=self.final_invoice(self.paid());self.assertEqual(issue_invoice(invoice.order_id,actor=self.admin).pk,invoice.pk);self.assertEqual(invoice.balance_due,770000)
     @override_settings(BOOKING_DEPOSIT_VALUE='2000000')
     def test_deposit_exceeding_invoice_has_no_negative_balance(self):
-        invoice=self.final_invoice(self.paid());self.assertEqual(invoice.balance_due,0);self.assertEqual(invoice.deposit_applied_amount,1000000);self.assertEqual(invoice.status,'PAID');self.assertFalse(invoice.payments.exists());self.assertEqual(self.customer.loyalty.points_balance,100)
+        invoice=self.final_invoice(self.paid());self.assertEqual(invoice.balance_due,0);self.assertEqual(invoice.deposit_applied_amount,970000);self.assertEqual(invoice.status,'PAID');self.assertFalse(invoice.payments.exists());self.assertEqual(self.customer.loyalty.points_balance,97)
     def test_checkout_vnd_amount_and_retry(self):
         b=self.booking();client=MagicMock()
         def create(params,options):
@@ -298,7 +478,10 @@ class DepositTests(BusinessData,TestCase):
     @override_settings(ALLOWED_HOSTS=['127.0.0.1', '10.9.8.7', 'demo.ngrok-free.dev'],
                        STRIPE_PUBLIC_BASE_URL='http://10.1.1.121:8000')
     def test_web_checkout_uses_validated_request_origin(self):
+        from django.conf import settings
+
         self.client.force_login(self.customer)
+        self.client.cookies['customer_sessionid'] = self.client.cookies[settings.SESSION_COOKIE_NAME].value
         for offset, host, secure in (
             (2, '127.0.0.1:8000', False), (3, '10.9.8.7:8000', False),
             (4, 'demo.ngrok-free.dev', True),

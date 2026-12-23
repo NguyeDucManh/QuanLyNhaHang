@@ -2,6 +2,7 @@
   <section class="table-qr-banner" aria-label="Đặt món tại bàn">
     <strong>Bạn đang gọi món tại bàn {{ qr_table.code }}</strong>
     <div><a href="{% url 'customer_cart' %}">Xem giỏ món</a>
+      {% if qr_current_order_id %}<a href="{% url 'table_qr_order' qr_current_order_id %}">Xem đơn tại bàn</a>{% endif %}
       <form method="post" action="{% url 'table_qr_leave' %}">{% csrf_token %}<button type="submit" class="text-link">Rời chế độ đặt món tại bàn</button></form>
     </div>
   </section>

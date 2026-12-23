@@ -1,0 +1,6 @@
+<div class="roster-scroll" tabindex="0" aria-label="Bảng ca theo ngày"><table>
+<thead><tr><th scope="col">Ca làm</th>{% for day in week_days %}<th scope="col">{{ day|date:"l" }}<small>{{ day|date:"d/m" }}</small></th>{% endfor %}</tr></thead>
+<tbody>{% for shift, cells in roster_grid %}<tr><th scope="row">{{ shift.name }}<small>{{ shift.start_time|time:"H:i" }} – {{ shift.end_time|time:"H:i" }}</small></th>
+{% for cell in cells %}<td><a class="roster-cell {% if cell.missing %}pending{% elif cell.required %}approved{% endif %}" href="?tab=registration&amp;week={{ cell.date|date:'Y-m-d' }}&amp;work_date={{ cell.date|date:'Y-m-d' }}&amp;shift={{ cell.shift_id }}" title="Xem danh sách nhân viên đăng ký ca này">{% if cell.required %}{{ cell.names|length }}/{{ cell.required }}{% endif %}
+{% for name in cell.names %}<small>{{ name }}</small>{% endfor %}{% if cell.missing %}<small>Thiếu {{ cell.missing }}</small>{% endif %}</a></td>{% endfor %}</tr>{% endfor %}</tbody>
+</table></div>

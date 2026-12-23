@@ -24,8 +24,11 @@ def route(text,memory=None):
     if re.search(r'\b(them|cho vao gio)\b',text): return 'CART_ADD'
     if 'combo' in text: return 'COMBO_INFO'
     if re.search(r'\b(dat ban|dat cho|con ban)\b',text) and not re.search(r'chinh sach|huy|cua toi',text): return 'BOOKING_AVAILABILITY'
-    if memory.get('pending')=='BOOKING_AVAILABILITY' and re.search(r'\d|mai|hom nay|sang|toi',text): return 'BOOKING_AVAILABILITY'
     if re.search(r'\b(mon thu|mon so)\s*\d+',text): return 'MENU_PRICE' if re.search(r'gia|bao nhieu',text) else 'MENU_DETAIL'
+    from .normalization import budget_attempt, budget_reply
+    active_budget = memory.get('awaiting_budget') or memory.get('recommendation', {}).get('filters', {}).get('max_price')
+    if active_budget and (budget_reply(text) is not None or budget_attempt(text)):
+        return 'MENU_RECOMMENDATION'
     from customers.ai.menu_preferences import preference_intent
     if preference_intent(text, memory): return 'MENU_RECOMMENDATION'
     if re.search(r'\b(goi y|de xuat)\b',text): return 'MENU_RECOMMENDATION'
@@ -48,10 +51,13 @@ def route(text,memory=None):
         ('POLICY',['chinh sach','quy dinh']),('FAQ',['cau hoi thuong gap']),
     ]
     if re.fullmatch(r'(chao|xin chao|hello|hi)( nhe| vui long)?',text): return 'GREETING'
-    if memory.get('pending')=='BOOKING_AVAILABILITY' and re.search(r'\d|mai|hom nay',text): return 'BOOKING_AVAILABILITY'
     if memory.get('menu_item_id') and re.search(r'^(no|mon do|gia|bao nhieu)',text): return 'MENU_PRICE' if 'gia' in text or 'bao nhieu' in text else 'MENU_DETAIL'
     for intent,phrases in rules:
         if any(re.search(r'(?<!\w)'+re.escape(p)+r'(?!\w)',text) for p in phrases): return intent
+    if memory.get('pending') == 'BOOKING_AVAILABILITY' and re.search(
+        r'^\d|\b(?:mai|hom nay|sang|toi|chieu|trua|nguoi|khach)\b', text
+    ):
+        return 'BOOKING_AVAILABILITY'
     # Typo recovery is bounded to short intent phrases, no hard-coded eval questions.
     candidates=[(fuzz.ratio(text,p),intent) for intent,phrases in rules for p in phrases if len(text)<40 and len(p)>5]
     best=max(candidates,default=(0,'UNKNOWN'))

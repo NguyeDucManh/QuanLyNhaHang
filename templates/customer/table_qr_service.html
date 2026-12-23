@@ -12,11 +12,12 @@
     <button class="button full-width qr-confirm-order" type="button" disabled aria-describedby="qr-checkout-help">Xác nhận gọi món</button>
     <div id="qr-checkout-help" class="qr-checkout-help" role="status">
       {% if qr_checkout %}<strong>Vui lòng kiểm tra lại món và giá trước khi gửi.</strong>
+      {% elif not user.is_authenticated %}<strong>Đăng nhập để gửi món cho bàn {{ qr_table.code }}.</strong>
       {% elif qr_service_waiting %}<strong>Đang chờ nhân viên xác nhận</strong>
       {% elif qr_service_rejected %}<strong>Nhân viên đã từ chối yêu cầu.</strong><p>Vui lòng hỏi nhân viên nếu bạn vẫn cần phục vụ.</p>
       {% elif qr_service_open %}<strong>Chưa có phiên phục vụ cho tài khoản này.</strong>
       {% else %}<strong>Bàn chưa được nhân viên mở phục vụ</strong>{% endif %}
-      <p>Giỏ món vẫn được giữ. Trạng thái sẽ tự cập nhật.</p>
+      {% if user.is_authenticated %}<p>Giỏ món vẫn được giữ. Trạng thái sẽ tự cập nhật.</p>{% else %}<p>Giỏ món và bàn đang chọn sẽ được giữ sau khi đăng nhập.</p>{% endif %}
       {% if qr_can_request %}
         <form method="post" action="{% url 'table_qr_service_request' %}">
           {% csrf_token %}<button class="button full-width" type="submit">Gửi yêu cầu phục vụ</button>

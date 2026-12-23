@@ -103,6 +103,30 @@ class PasswordResetTests(TestCase):
         client = Client(enforce_csrf_checks=True)
         self.assertEqual(client.post(reverse('password_reset'), {'email': self.user.email}).status_code, 403)
 
+    @override_settings(SECURE_PROXY_SSL_HEADER=('HTTP_X_FORWARDED_PROTO', 'https'),
+                       CSRF_COOKIE_SECURE=True, SESSION_COOKIE_SECURE=True)
+    def test_customer_reset_form_with_csrf_and_proxy(self):
+        user = get_user_model().objects.create_user('reset-customer', password=self.password)
+        user.groups.add(Group.objects.get_or_create(name='CUSTOMER')[0])
+        link = reverse('password_reset_confirm', args=[
+            urlsafe_base64_encode(force_bytes(user.pk)), default_token_generator.make_token(user),
+        ])
+        client = Client(enforce_csrf_checks=True)
+        headers = {'HTTP_HOST': 'testserver', 'HTTP_X_FORWARDED_PROTO': 'https'}
+        redirect = client.get(link, **headers)
+        form = client.get(redirect.url, **headers)
+        self.assertEqual(form['Referrer-Policy'], 'same-origin')
+        self.assertTrue(client.cookies['sessionid']['secure'])
+        self.assertTrue(client.cookies['csrftoken']['secure'])
+        password = 'New-customer-fixture-741!'
+        data = {'csrfmiddlewaretoken': client.cookies['csrftoken'].value,
+                'new_password1': password, 'new_password2': password}
+        self.assertEqual(client.post(redirect.url, data, HTTP_ORIGIN='null', **headers).status_code, 403)
+        self.assertEqual(client.post(redirect.url, data, HTTP_ORIGIN='https://testserver', **headers).status_code, 302)
+        self.assertFalse(client.get(link, **headers).context['validlink'])
+        self.assertFalse(client.login(username=user.username, password=self.password))
+        self.assertTrue(client.login(username=user.username, password=password))
+
     @override_settings(MAILTRAP_DEMO_LINK_ENABLED=True, ON_RENDER=False,
                        MAILTRAP_SANDBOX_URL='https://mailtrap.io/sandboxes/4109778/settings',
                        ALLOWED_HOSTS=['127.0.0.1', 'restaurant-qa.trycloudflare.com'])

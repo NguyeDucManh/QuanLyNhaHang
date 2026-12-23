@@ -1,26 +1,51 @@
-{% load money %}
+{% load money ui_vi %}
 
 <div class="module-heading"><h1>Đơn hàng {{ order.order_number }}</h1><a class="view-button" href="{% url 'admin_orders' %}">Về danh sách</a></div>
 {% include "admin/restaurant/_messages.html" %}
-<div class="staff-order-workspace"><section class="panel">
+{% for notice in service_notices %}<p role="status">{% if notice.action == 'TABLE_PAYMENT_REQUESTED' %}Khách yêu cầu thanh toán{% else %}Khách gọi nhân viên hỗ trợ{% endif %} · {{ notice.created_at|date:'H:i' }}</p>{% endfor %}
+<div class="staff-order-workspace order-detail-layout"><section class="panel order-detail-lines">
 <p><strong>{{ order.get_status_display }}</strong> · {{ order.get_order_type_display }}</p>
 <p>Khách hàng: {% if order.booking %}{{ order.booking.name }} · {{ order.customer.username }}{% else %}{{ order.customer.username|default:"Khách vãng lai" }}{% endif %}</p>
 <p>Booking: {% if order.booking %}#{{ order.booking.pk }} · {{ order.booking.start_time|date:"d/m/Y H:i" }} → {{ order.booking.end_time|date:"d/m/Y H:i" }}{% else %}Không có Booking{% endif %}</p>
 <p>Khu vực: {{ order.table.area.name|default:"—" }} · Bàn: {{ order.table.code|default:"—" }}</p>
 <p>Người mở: {{ order.created_by.username }} · Ngày tạo: {{ order.created_at|date:"d/m/Y H:i" }}</p><p>{{ order.note }}</p>
 <p>{{ order_source }} · Phụ trách: {{ service_assignee.full_name|default:"Chưa phân công" }}</p><h2>Danh sách món</h2>
-{% if can_view_items %}<div class="table-scroll"><table><thead><tr><th>Tên món đã lưu</th><th>Nguồn</th><th>Đơn giá</th><th>Số lượng</th><th>Thành tiền</th><th>Bếp</th><th>Ghi chú</th>{% if can_edit_item %}<th>Thao tác</th>{% endif %}</tr></thead><tbody>
-{% for item in items %}<tr><td>{{ item.item_name }}<br>{% include 'shared/module07/item_extras.html' %}</td><td>{{ item.get_source_display }}</td><td>{{ item.unit_price|money }}</td><td>{{ item.quantity }}</td><td>{{ item.line_total|money }}</td><td><span class="status {% if item.kitchen_status == 'PREPARING' %}preparing{% elif item.kitchen_status == 'READY' %}complete{% else %}pending{% endif %}">{{ item.get_kitchen_status_display }}</span>{% if item.kitchen_status == 'READY' %}<br><small>{{ item.get_inventory_status_display }}</small>{% endif %}{% if item.queued_at %}<br><small>Gửi: {{ item.queued_at|date:"d/m/Y H:i:s" }}</small>{% endif %}{% if item.preparing_at %}<br><small>Bắt đầu: {{ item.preparing_at|date:"H:i:s" }}</small>{% endif %}{% if item.ready_at %}<br><small>Xong: {{ item.ready_at|date:"H:i:s" }}</small>{% endif %}{% if item.extras.served_at %}<br><strong>Đã phục vụ</strong>{% elif can_mark_served and item.kitchen_status == 'READY' %}<form method="post" action="{% url 'admin_order_item_served' order.pk item.pk %}">{% csrf_token %}<button class="view-button">Đã mang món</button></form>{% endif %}</td><td>{{ item.note }}</td>
-{% if can_edit_item %}<td><div class="business-actions">{% if item.can_edit_draft %}<form class="order-quantity" method="post" action="{% url 'admin_order_item_quantity' order.pk item.pk %}">{% csrf_token %}<label for="quantity-{{ item.pk }}">Số lượng</label><input id="quantity-{{ item.pk }}" name="quantity" type="number" min="1" max="1000" value="{{ item.quantity }}" required><button class="view-button" type="submit">Lưu</button></form><form method="post" action="{% url 'admin_order_item_remove' order.pk item.pk %}">{% csrf_token %}<button class="view-button" type="submit">Xóa món</button></form>{% endif %}{% if item.can_cancel %}<form method="post" action="{% url 'admin_kitchen_item_status' order.pk item.pk %}">{% csrf_token %}<input type="hidden" name="status" value="CANCELLED"><button class="view-button" type="submit">Hủy món</button></form>{% elif not item.can_edit_draft %}<span>Đã khóa món</span>{% endif %}</div></td>{% endif %}</tr>
+{% if can_view_items %}<div class="table-scroll order-detail-table-scroll" tabindex="0" role="region" aria-label="Danh sách món trong đơn"><table class="order-detail-table"><thead><tr><th>Tên món đã lưu</th><th>Nguồn</th><th>Đơn giá</th><th>Số lượng</th><th>Thành tiền</th><th>Bếp</th><th>Ghi chú</th>{% if can_edit_item %}<th>Thao tác</th>{% endif %}</tr></thead><tbody>
+{% for item in items %}<tr><td>{{ item.item_name }}<br>{% include 'shared/module07/item_extras.html' %}</td><td>{{ item.get_source_display }}{% if item.extras.service_table_code %}<br><small>{{ item.extras.service_table_code }}</small>{% endif %}</td><td>{{ item.unit_price|money }}</td><td>{{ item.quantity }}</td><td>{{ item.line_total|money }}</td><td><span class="status {% if item.kitchen_status == 'PREPARING' %}preparing{% elif item.kitchen_status == 'READY' %}complete{% else %}pending{% endif %}">{{ item|kitchen_stage }}</span>{% if item.kitchen_status == 'READY' %}<br><small>{% if item.inventory_status == "LEGACY" %}Đã hoàn tất{% else %}{{ item.get_inventory_status_display }}{% endif %}</small>{% endif %}{% if item.queued_at %}<br><small>Gửi: {{ item.queued_at|date:"d/m/Y H:i:s" }}</small>{% endif %}{% if item.preparing_at %}<br><small>Bắt đầu: {{ item.preparing_at|date:"H:i:s" }}</small>{% endif %}{% if item.ready_at %}<br><small>Xong: {{ item.ready_at|date:"H:i:s" }}</small>{% endif %}{% if item.extras.served_at %}<br><strong>Đã phục vụ</strong>{% elif can_mark_served and item.kitchen_status == 'READY' %}<form method="post" action="{% url 'admin_order_item_served' order.pk item.pk %}">{% csrf_token %}<button class="view-button">Đã mang món</button></form>{% endif %}</td><td>{{ item.note }}</td>
+{% if can_edit_item %}<td><div class="business-actions">{% if item.can_edit_draft %}<form class="order-quantity" method="post" action="{% url 'admin_order_item_quantity' order.pk item.pk %}">{% csrf_token %}<label for="quantity-{{ item.pk }}">Số lượng</label><input id="quantity-{{ item.pk }}" name="quantity" type="number" min="1" max="1000" value="{{ item.quantity }}" required><button class="view-button" type="submit">Lưu</button></form><form method="post" action="{% url 'admin_order_item_remove' order.pk item.pk %}">{% csrf_token %}<button class="view-button" type="submit">Xóa món</button></form>{% endif %}{% if item.can_cancel %}<form method="post" action="{% url 'admin_kitchen_item_status' order.pk item.pk %}">{% csrf_token %}<input type="hidden" name="status" value="CANCELLED"><button class="view-button order-cancel-button" type="submit">Hủy món</button></form>{% elif not item.can_edit_draft %}<span>Đã khóa món</span>{% endif %}</div></td>{% endif %}</tr>
 {% empty %}<tr><td colspan="8">Đơn chưa có món. Có thể thêm món khi đang chờ xác nhận.</td></tr>{% endfor %}</tbody></table></div>{% else %}<p>Bạn chưa được cấp quyền xem chi tiết món.</p>{% endif %}
-<p>Tạm tính: {{ order.subtotal|money }} · Giảm giá: {{ order.discount_amount|money }} · <strong>Tổng cộng: {{ order.total_amount|money }}</strong></p>
-{% if can_add_item %}<form method="post" action="{% url 'order_combo' order.pk %}">{% csrf_token %}<label>Combo <select name="combo">{% for combo in combos %}<option value="{{ combo.pk }}">{{ combo.name }} · {{ combo.price|money }}</option>{% endfor %}</select></label><label>Số combo <input type="number" name="quantity" min="1" max="20" value="1" required></label><button class="view-button">Thêm combo</button></form>{% endif %}
-{% if can_add_item %}{% include 'admin/business/_order_picker.html' %}{% endif %}
 <p>Chỉ sửa/xóa món chưa gửi bếp (DRAFT). Món đã hủy được giữ lịch sử và không tính vào tổng. Hoàn thành đơn không đồng nghĩa đã thanh toán và không tự trừ kho.</p>
-</section><aside class="panel order-summary" id="order-payment"><h2>Tóm tắt đơn</h2><dl><dt>Tạm tính</dt><dd>{{ order.subtotal|money }}</dd><dt>Giảm giá</dt><dd>{{ order.discount_amount|money }}</dd><dt>Tổng cộng</dt><dd>{{ order.total_amount|money }}</dd></dl>{% if order.invoice %}<p>Cọc đã khấu trừ {{ order.invoice.deposit_applied_amount|money }}</p><p>{{ order.invoice.get_status_display }}</p>{% endif %}<div class="business-actions">{% if can_send %}<form method="post" action="{% url 'admin_order_send_kitchen' order.pk %}">{% csrf_token %}<button class="primary-button" type="submit">Gửi món mới vào bếp</button></form>{% endif %}{% if can_view_kitchen %}<a class="view-button" href="{% url 'admin_kitchen' %}">Xem Bếp</a>{% endif %}{% for code,label in transitions %}<form method="post" action="{% url 'admin_order_status' order.pk %}">{% csrf_token %}<input type="hidden" name="status" value="{{ code }}"><button class="primary-button" type="submit">{{ label }}</button></form>{% endfor %}{% if can_invoice %}<form method="post" action="{% url 'admin_invoice_issue' order.pk %}">{% csrf_token %}<button class="view-button" type="submit">Xuất / Xem hóa đơn</button></form>{% endif %}</div>
+</section><aside class="panel order-summary" id="order-payment"><h2>Tóm tắt đơn</h2>
+<dl class="order-summary-amounts">
+  <dt>Tạm tính</dt><dd>{{ order.subtotal|money }}</dd>
+  <dt>Giảm giá</dt><dd>{{ order.discount_amount|money }}</dd>
+  <dt>Tổng cộng</dt><dd><strong>{{ order.total_amount|money }}</strong></dd>
+  {% if order.invoice %}
+    <dt>Cọc đã khấu trừ</dt><dd>{{ order.invoice.deposit_applied_amount|money }}</dd>
+    {% if order.invoice.status == 'UNPAID' %}<dt>Còn phải trả</dt><dd><strong>{{ order.invoice.balance_due|money }}</strong></dd>
+    {% elif order.invoice.status == 'PAID' %}<dt>Còn phải trả</dt><dd>{{ 0|money }}</dd>{% endif %}
+  {% elif order.booking.deposit.status == 'SUCCEEDED' and not order.booking.deposit.reconciliation_required %}
+    <dt>Cọc đã thanh toán</dt><dd>{{ order.booking.deposit.amount|money }}</dd>
+  {% endif %}
+</dl>
+{% if order.invoice %}<p>{{ order.invoice.get_status_display }}</p>
+{% elif order.booking.deposit.status == 'SUCCEEDED' and not order.booking.deposit.reconciliation_required %}<p>Số tiền còn phải trả được xác định khi lập hóa đơn.</p>{% endif %}
+<div class="business-actions">{% if can_send %}<form method="post" action="{% url 'admin_order_send_kitchen' order.pk %}">{% csrf_token %}<button class="primary-button" type="submit">Gửi món mới vào bếp</button></form>{% endif %}{% if can_view_kitchen %}<a class="view-button" href="{% url 'admin_kitchen' %}">Xem Bếp</a>{% endif %}{% for code,label in transitions %}<form method="post" action="{% url 'admin_order_status' order.pk %}">{% csrf_token %}<input type="hidden" name="status" value="{{ code }}"><button class="primary-button" type="submit">{{ label }}</button></form>{% endfor %}{% if can_invoice %}<form method="post" action="{% url 'admin_invoice_issue' order.pk %}">{% csrf_token %}<button class="view-button" type="submit">Xuất / Xem hóa đơn</button></form>{% endif %}</div>
 {% if can_request_cashier or cashier_requested %}<section class="panel" aria-label="Yêu cầu thanh toán">
 {% if cashier_requested and order.invoice.status != 'PAID' %}<p role="status">Đang chờ thu ngân xử lý</p>
 {% elif can_request_cashier and not cashier_requested %}<form method="post" action="{% url 'admin_order_request_cashier' order.pk %}">{% csrf_token %}<button class="primary-button">Yêu cầu thanh toán</button></form>{% endif %}
 {% if order.invoice %}<a href="{% url 'admin_invoice_detail' order.invoice.pk %}">Xem hóa đơn</a>{% endif %}
 </section>{% endif %}
 </aside></div>
+{% if can_add_item %}
+<section class="panel order-combo-panel" aria-labelledby="order-combo-heading">
+  <h2 id="order-combo-heading">Thêm combo</h2>
+  {% if combos %}<form class="order-combo-form" method="post" data-order-detail-post action="{% url 'order_combo' order.pk %}">
+    {% csrf_token %}
+    <label>Combo <select name="combo" required>{% for combo in combos %}<option value="{{ combo.pk }}">{{ combo.name }} · {{ combo.price|money }}</option>{% endfor %}</select></label>
+    <label>Số lượng <input type="number" name="quantity" min="1" max="20" value="1" required></label>
+    <button class="primary-button order-add-button" type="submit">Thêm combo</button>
+  </form>{% else %}<p>Chưa có combo đang bán.</p>{% endif %}
+</section>
+{% include 'admin/business/_order_picker.html' %}
+{% endif %}

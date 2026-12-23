@@ -15,6 +15,25 @@ from .test_business import BusinessData
 
 @override_settings(MEMBERSHIP_DISCOUNTS_ENABLED=True)
 class MembershipCheckoutTests(BusinessData, TestCase):
+    def test_configured_tier_labels_active_thresholds_and_point_rate(self):
+        from django.core.exceptions import ValidationError
+        from .membership_service import save_policy
+
+        tiers = [
+            {'tier': 'MEMBER', 'minimum': '0', 'percent': '3', 'name': 'Thành viên'},
+            {'tier': 'PLUS', 'minimum': '500000', 'percent': '4', 'name': 'Thành viên Plus',
+             'points_multiplier': '1.25', 'active': True},
+            {'tier': 'LEGACY', 'minimum': '1000000', 'percent': '8', 'active': False},
+        ]
+        save_policy(tiers, actor=self.admin)
+        member = status(self.customer.pk, summary={'spend': Decimal(2000000)})
+        self.assertEqual(member['tier_name'], 'Thành viên Plus')
+        self.assertEqual(member['points_multiplier'], Decimal('1.25'))
+        tiers[2]['minimum'] = '500000'
+        with self.assertRaises(ValidationError):
+            save_policy(tiers, actor=self.admin)
+        self.assertEqual(status(self.customer.pk, summary={'spend': Decimal(2000000)})['tier'], 'PLUS')
+
     def test_four_rates_and_guest_exclusion(self):
         from django.contrib.auth.models import AnonymousUser
         amount = Decimal('1000000')

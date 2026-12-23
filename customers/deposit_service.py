@@ -9,7 +9,7 @@ from django.core.exceptions import ValidationError, PermissionDenied, Improperly
 from django.db import transaction
 from django.utils import timezone
 from django.urls import reverse
-from .models import Booking, BookingDeposit, StripeCheckoutAttempt, StripeWebhookEvent, RestaurantTable, Order
+from .models import Booking, BookingDeposit, StripeCheckoutAttempt, StripeWebhookEvent, Order
 from .business_service import save_validated, lock_request
 from .audit_service import record
 
@@ -24,23 +24,23 @@ def stripe_client():
     return stripe.StripeClient(settings.STRIPE_SECRET_KEY,max_network_retries=1,http_client=stripe.RequestsClient(timeout=10))
 
 
-def deposit_amount(subtotal):
+def deposit_amount(subtotal, table_count=1):
     from .business_service import decimal_value
     value=decimal_value(settings.BOOKING_DEPOSIT_VALUE,2,positive=True)
     minimum=decimal_value(settings.BOOKING_DEPOSIT_MINIMUM,2,positive=True)
-    if settings.BOOKING_DEPOSIT_TYPE=='FIXED': amount=value
+    if settings.BOOKING_DEPOSIT_TYPE=='FIXED': amount=value*table_count
     elif settings.BOOKING_DEPOSIT_TYPE=='PERCENT':
         if value>100: raise ValidationError('Tỷ lệ cọc không được vượt 100%.')
-        amount=max(minimum,subtotal*value/100) if subtotal>0 else minimum
+        amount=max(minimum*table_count,subtotal*value/100)
     else: raise ValidationError('Loại tiền cọc không hợp lệ.')
     return amount.quantize(Decimal(1),rounding=ROUND_CEILING)
 
 
-def create_deposit(booking, *, amount=None):
+def create_deposit(booking, *, amount=None, table_count=1):
     """Called within create_booking's allocation transaction, after preorder snapshot."""
     minutes=settings.BOOKING_DEPOSIT_TIMEOUT_MINUTES
     if not isinstance(minutes,int) or not 1<=minutes<=1440: raise ValidationError('Thời gian giữ bàn phải từ 1 đến 1440 phút.')
-    row=save_validated(BookingDeposit(booking=booking,customer=booking.user,amount=amount if amount is not None else deposit_amount(booking.food_subtotal),expires_at=min(timezone.now()+timedelta(minutes=minutes),booking.start_time)))
+    row=save_validated(BookingDeposit(booking=booking,customer=booking.user,amount=amount if amount is not None else deposit_amount(booking.food_subtotal, table_count),expires_at=min(timezone.now()+timedelta(minutes=minutes),booking.start_time)))
     record(action='DEPOSIT_CREATED',entity=row,actor=booking.user,after={'booking_id':booking.pk,'amount':str(row.amount),'currency':row.currency})
     return row
 
@@ -50,10 +50,10 @@ def require_owner(booking,actor):
 
 
 def locked_booking(pk):
-    from .booking_service import lock_areas
+    from .booking_service import lock_areas, lock_booking_tables
     lock_areas()
     snapshot=Booking.objects.only('table_id').get(pk=pk)
-    table=RestaurantTable.objects.select_for_update().select_related('area').get(pk=snapshot.table_id) if snapshot.table_id else None
+    table=lock_booking_tables(snapshot).get(snapshot.table_id)
     return Booking.objects.select_for_update().get(pk=pk),table
 
 
@@ -255,9 +255,16 @@ def settle_paid_deposit(booking,table,deposit,attempt,intent):
             deposit.reconciliation_required=True;save_validated(deposit)
         outcome='ALREADY_PAID'
     else:
-        from .booking_service import overlaps,table_eligible
-        conflict=not table or not table_eligible(table,table.area,booking.guests) or overlaps(table.pk,booking.start_time,booking.end_time,booking.pk)
-        if table and booking.start_time<=timezone.now() and Order.objects.filter(table=table,status__in=['PENDING','CONFIRMED','PREPARING']).exists():conflict=True
+        from .booking_service import lock_booking_tables, overlaps, table_eligible
+        tables = lock_booking_tables(booking)
+        conflict = (not table or sum(row.capacity for row in tables.values()) < booking.guests
+                    or any(not table_eligible(row, row.area, 1)
+                           or overlaps(row.pk, booking.start_time, booking.end_time, booking.pk)
+                           for row in tables.values()))
+        if booking.start_time <= timezone.now() and Order.objects.filter(
+            table_id__in=tables, status__in=['PENDING','CONFIRMED','PREPARING'],
+        ).exists():
+            conflict = True
         late=deposit.expires_at<=timezone.now() or booking.status!='PENDING_DEPOSIT' or conflict
         deposit.status='SUCCEEDED';deposit.paid_at=timezone.now();deposit.reconciliation_required=late;save_validated(deposit)
         if not late:

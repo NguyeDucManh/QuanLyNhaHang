@@ -1,0 +1,24 @@
+{% load money ui_vi %}
+{% with applied=payroll.calculation_snapshot.policy current=payroll.current_pay_policy %}
+<dl class="v5-stack payroll-facts">
+  <div class="v5-field"><dt>Kỳ lương</dt><dd>{{ payroll.period }}</dd></div>
+  {% if applied == 'hourly' %}
+  <div class="v5-field"><dt>Số ca đã làm</dt><dd>{{ payroll.calculation_snapshot.worked_shifts|length }} ca</dd></div>
+  <div class="v5-field"><dt>Tổng giờ công được xác nhận</dt><dd>{{ payroll.working_hours|worked_time }}</dd></div>
+  <div class="v5-field"><dt>Đơn giá theo giờ</dt><dd>{{ payroll.base_salary|money }}/giờ</dd></div>
+  <div class="v5-field"><dt>Tổng lương theo giờ</dt><dd>{{ payroll.earned_base|money }}</dd></div>
+  {% elif applied == 'monthly' %}
+  <div class="v5-field"><dt>Lương cố định</dt><dd>{{ payroll.base_salary|money }}/tháng</dd></div>
+  {% else %}
+  <div class="v5-field"><dt>Chính sách hiện tại</dt><dd>{{ current.rate|money }}/{{ current.unit }}</dd></div>
+  <div class="v5-field"><dt>Mức lương cơ sở từng áp dụng</dt><dd>{{ payroll.base_salary|money }}</dd></div>
+  <div class="v5-field"><dt>Số ca ghi trong phiếu cũ</dt><dd>{% if payroll.historical_shift_count != None %}{{ payroll.historical_shift_count }} ca{% else %}Chưa có dữ liệu{% endif %}</dd></div>
+  <div class="v5-field"><dt>Giờ ghi trong phiếu cũ</dt><dd>{{ payroll.working_hours|worked_time }} trong ca, {{ payroll.overtime_hours|floatformat:"-2g" }} giờ ngoài ca</dd></div>
+  <div class="v5-field"><dt>Lương giờ và tăng ca theo phiếu cũ</dt><dd>{{ payroll.earned_base|money }} + {{ payroll.overtime_pay|money }}</dd></div>
+  {% endif %}
+  <div class="v5-field"><dt>Thực nhận theo phiếu</dt><dd>{{ payroll.net_salary|money }}</dd></div>
+  <div class="v5-field"><dt>Số tiền đã thanh toán</dt><dd>{% if payroll.status == 'PAID' %}{{ payroll.net_salary|money }}{% else %}{{ 0|money }}{% endif %}</dd></div>
+  <div class="v5-field"><dt>Trạng thái thanh toán</dt><dd>{% if payroll.status == 'PAID' %}Đã ghi nhận chi trả · {{ payroll.paid_at|date:"d/m/Y" }}{% else %}Chưa thanh toán · {{ payroll.get_status_display }}{% endif %}</dd></div>
+</dl>
+{% if not applied %}<p>Phiếu lập theo chính sách trước đây.{% if payroll.status == 'DRAFT' %} Có thể tính lại phiếu nháp theo chính sách hiện tại.{% endif %}</p>{% endif %}
+{% endwith %}

@@ -7,7 +7,7 @@ from channels.testing import WebsocketCommunicator
 from django.contrib.auth.models import Group, Permission
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.test import TransactionTestCase, Client
+from django.test import TransactionTestCase, Client, override_settings
 from .test_module03 import OrderFixtures
 from .models import Order,OrderItem
 from .order_service import transition_order,add_order_item,update_order_item,remove_order_item
@@ -16,6 +16,7 @@ from .realtime import KITCHEN_GROUP,order_group
 from restaurant_system.asgi import application
 
 
+@override_settings(MEMBERSHIP_DISCOUNTS_ENABLED=True)
 class Module04BTests(OrderFixtures,TransactionTestCase):
     def setUp(self):
         self.initialize()
@@ -39,10 +40,18 @@ class Module04BTests(OrderFixtures,TransactionTestCase):
         while not await socket.receive_nothing(timeout=.05): result.append(await socket.receive_json_from())
         return result
 
-    async def test_admin_manager_staff_authenticate_kitchen_and_order(self):
-        for role in ('admin','manager','staff'):
-            for path in ('/ws/management/kitchen/',f'/ws/management/orders/{self.order.pk}/'):
-                socket=await self.opened(path,role); await socket.disconnect()
+    async def test_all_operations_roles_can_watch_orders_only_admin_can_watch_kitchen(self):
+        for role in ('admin', 'manager', 'staff'):
+            socket = await self.opened(f'/ws/management/orders/{self.order.pk}/', role)
+            await socket.disconnect()
+        socket = await self.opened('/ws/management/kitchen/', 'admin')
+        await socket.disconnect()
+        for role in ('manager', 'staff'):
+            socket = self.socket('/ws/management/kitchen/', role)
+            connected, code = await socket.connect()
+            self.assertFalse(connected)
+            self.assertEqual(code, 4403)
+            await socket.disconnect()
 
     async def test_customer_and_anonymous_denied_both_streams(self):
         for role in ('customer',None):
@@ -65,7 +74,7 @@ class Module04BTests(OrderFixtures,TransactionTestCase):
         connected,_=await socket.connect(); self.assertFalse(connected); await socket.disconnect()
 
     async def test_confirm_notifies_kitchen_and_order_only_after_commit(self):
-        kitchen=await self.opened('/ws/management/kitchen/'); order=await self.opened(f'/ws/management/orders/{self.order.pk}/')
+        kitchen=await self.opened('/ws/management/kitchen/', 'admin'); order=await self.opened(f'/ws/management/orders/{self.order.pk}/')
         @database_sync_to_async
         def confirm():
             with patch('customers.realtime.broadcast_order',wraps=__import__('customers.realtime',fromlist=['broadcast_order']).broadcast_order) as notify:
@@ -74,12 +83,12 @@ class Module04BTests(OrderFixtures,TransactionTestCase):
                     self.assertEqual(notify.call_count,0)
                 self.assertEqual(notify.call_count,1)
         await confirm()
-        event=await order.receive_json_from(); self.assertEqual(event['status'],'CONFIRMED'); self.assertEqual(event['total_amount'],'987001.00')
+        event=await order.receive_json_from(); self.assertEqual(event['status'],'CONFIRMED'); self.assertEqual(event['total_amount'],'957390.97')
         self.assertEqual((await kitchen.receive_json_from())['type'],'kitchen.queue_changed')
         await order.disconnect(); await kitchen.disconnect()
 
     async def test_rollback_no_notifications_or_state_changes(self):
-        socket=await self.opened('/ws/management/kitchen/')
+        socket=await self.opened('/ws/management/kitchen/', 'admin')
         @database_sync_to_async
         def rollback():
             try:
@@ -105,24 +114,25 @@ class Module04BTests(OrderFixtures,TransactionTestCase):
         socket=await self.opened(f'/ws/management/orders/{self.order.pk}/')
         item_id=await database_sync_to_async(lambda:self.order.items.get(menu_item=self.menu).pk)()
         for status in ('PREPARING','READY'):
-            await database_sync_to_async(transition_kitchen_item)(self.order.pk,item_id,status,actor=self.staff)
+            await database_sync_to_async(transition_kitchen_item)(self.order.pk,item_id,status,actor=self.admin)
             # Starting the first dish also transitions the Order, emitting two
             # committed invalidations. Consume both before the next operation.
-            events=[await socket.receive_json_from() for _ in range(2 if status=='PREPARING' else 1)]
+            events = [await socket.receive_json_from(timeout=5)
+                      for _ in range(2 if status == 'PREPARING' else 1)]
             self.assertTrue(any(event.get('kitchen_status')==status for event in events))
             self.assertTrue(all(event['status']=='PREPARING' for event in events))
         second_id=await database_sync_to_async(lambda:self.order.items.get(menu_item=self.second).pk)()
         await database_sync_to_async(transition_kitchen_item)(self.order.pk,second_id,'CANCELLED',actor=self.staff)
-        event=await socket.receive_json_from(); self.assertEqual((event['kitchen_status'],event['total_amount']),('CANCELLED','698001.00'))
+        event=await socket.receive_json_from(); self.assertEqual((event['kitchen_status'],event['total_amount']),('CANCELLED','677060.97'))
         await socket.disconnect()
 
     async def test_add_quantity_remove_send_events(self):
         await database_sync_to_async(transition_order)(self.order.pk,'CONFIRMED',actor=self.staff)
-        order=await self.opened(f'/ws/management/orders/{self.order.pk}/'); kitchen=await self.opened('/ws/management/kitchen/')
+        order=await self.opened(f'/ws/management/orders/{self.order.pk}/'); kitchen=await self.opened('/ws/management/kitchen/', 'admin')
         item=await database_sync_to_async(add_order_item)(self.order.pk,actor=self.staff,menu_item_id=self.menu.pk,quantity=1)
         self.assertEqual((await order.receive_json_from())['kitchen_status'],'DRAFT'); await kitchen.receive_json_from()
         await database_sync_to_async(update_order_item)(self.order.pk,item.pk,actor=self.staff,quantity=2)
-        self.assertEqual((await order.receive_json_from())['total_amount'],'1685002.00'); await kitchen.receive_json_from()
+        self.assertEqual((await order.receive_json_from())['total_amount'],'1634451.94'); await kitchen.receive_json_from()
         await database_sync_to_async(send_order_to_kitchen)(self.order.pk,actor=self.staff)
         self.assertEqual((await order.receive_json_from())['type'],'order.updated'); await kitchen.receive_json_from()
         draft=await database_sync_to_async(add_order_item)(self.order.pk,actor=self.staff,menu_item_id=self.menu.pk,quantity=1)
@@ -148,8 +158,8 @@ class Module04BTests(OrderFixtures,TransactionTestCase):
         await socket.disconnect()
 
     async def test_logout_revokes_socket_and_disconnect_does_not_break_http(self):
-        socket=await self.opened('/ws/management/kitchen/')
-        await database_sync_to_async(self.clients['staff'].logout)()
+        socket=await self.opened('/ws/management/kitchen/', 'admin')
+        await database_sync_to_async(self.clients['admin'].logout)()
         await get_channel_layer().group_send(KITCHEN_GROUP,{'type':'realtime.changed','payload':{'type':'kitchen.queue_changed'}})
         self.assertEqual((await socket.receive_output())['code'],4403); await socket.disconnect()
         await database_sync_to_async(transition_order)(self.order.pk,'CONFIRMED',actor=self.manager)
@@ -161,8 +171,8 @@ class Module04BTests(OrderFixtures,TransactionTestCase):
         self.assertEqual(Order.objects.get(pk=self.order.pk).status,'CONFIRMED')
 
     def test_partial_html_permission_cache_and_scripts(self):
-        for path in ('/management/kitchen/',f'/management/orders/{self.order.pk}/'):
-            response=self.clients['staff'].get(path,headers={'X-Realtime-Partial':'1'})
+        for role, path in (('admin', '/management/kitchen/'), ('staff', f'/management/orders/{self.order.pk}/')):
+            response=self.clients[role].get(path,headers={'X-Realtime-Partial':'1'})
             self.assertEqual(response.status_code,200); self.assertNotContains(response,'<html'); self.assertEqual(response['Cache-Control'],'no-store')
             self.assertEqual(self.clients['customer'].get(path,headers={'X-Realtime-Partial':'1'}).status_code,403)
-            self.assertContains(self.clients['staff'].get(path),'data-realtime-socket')
+            self.assertContains(self.clients[role].get(path),'data-realtime-socket')

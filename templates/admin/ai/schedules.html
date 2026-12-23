@@ -1,9 +1,10 @@
-﻿{% extends 'index.html' %}
+{% extends 'index.html' %}
 {% load static %}
 {% block admin_title %}Xếp lịch tự động{% endblock %}
 {% block admin_content %}
 <link rel="stylesheet" href="{% static 'ui/operational-v5.css' %}">
-<section class="sr-v5">
+<link rel="stylesheet" href="{% static 'ui/weekly-roster.css' %}">
+<section class="sr-v5 roster-week">
 <header class="v5-row"><h1>Xếp lịch tự động</h1><a class="view-button" href="{% url 'schedule_calendar' %}">Lịch đã lưu</a></header>
 {% include 'admin/restaurant/_messages.html' %}
 <nav class="v5-schedule-tabs" aria-label="Quy trình xếp lịch">
@@ -25,21 +26,29 @@
 {% elif tab == 'registration' %}
 <section class="v5-card v5-stack">
   <h2>Đăng ký của nhân viên</h2>
-  <a class="view-button" href="{% url 'shift_registration' %}">Mở trang đăng ký ca cá nhân</a>
-  {% for row in registrations %}
-    <article class="v5-shift v5-row">
-      <div><strong>{{ row.employee.full_name }}</strong><p>{{ row.work_date|date:"d/m/Y" }} · {{ row.shift }} · {{ row.employee.position }}</p></div>
-      {% if row.approved %}<span class="v5-tag">Đã xếp vào lịch</span>
-      {% elif row.block_reason %}<span class="v5-tag v5-pending">{{ row.block_reason }}</span>
-      {% else %}
-        <form method="post">{% csrf_token %}
-          <input type="hidden" name="registration_id" value="{{ row.pk }}">
-          <button class="primary-button" name="action" value="approve_registration">Chấp nhận và xếp ca</button>
-        </form>
-        <a class="view-button" href="?tab=automatic&amp;date={{ row.work_date|date:'Y-m-d' }}">Xếp lịch ngày này</a>
-      {% endif %}
-    </article>
-  {% empty %}<p>Chưa có đăng ký cho các ngày sắp tới.</p>{% endfor %}
+  {% if business_role != "ADMIN" %}<a class="view-button" href="{% url 'shift_registration' %}">Mở trang đăng ký ca cá nhân</a>{% endif %}
+  {% include 'staff/_roster_week_nav.html' %}
+  {% include 'admin/ai/_roster_grid.html' %}
+  <form id="registration-filter" class="v5-forecast-filters" method="get">
+    <input type="hidden" name="tab" value="registration">
+    <input type="hidden" name="week" value="{{ week_start|date:'Y-m-d' }}">
+    <select name="employee" aria-label="Lọc theo nhân viên"><option value="">Tất cả nhân viên</option>{% for employee in registration_employees %}<option value="{{ employee.pk }}" {% if filter_employee == employee.pk|stringformat:'s' %}selected{% endif %}>{{ employee.employee_code }} · {{ employee.full_name }}</option>{% endfor %}</select>
+    <input type="date" name="work_date" value="{{ filter_work_date }}" aria-label="Lọc theo ngày">
+    <select name="shift" aria-label="Lọc theo ca"><option value="">Tất cả ca</option>{% for shift in registration_shifts %}<option value="{{ shift.pk }}" {% if filter_shift == shift.pk|stringformat:'s' %}selected{% endif %}>{{ shift.name }}</option>{% endfor %}</select>
+    <select name="status" aria-label="Lọc theo trạng thái"><option value="">Tất cả trạng thái</option>{% for value,label in status_filters %}<option value="{{ value }}" {% if filter_status == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+    <button class="view-button">Lọc</button>
+  </form>
+  <form id="bulk-registration-action" method="post">{% csrf_token %}<input type="hidden" name="reason" value="Quản lý đã duyệt các đăng ký hợp lệ được chọn."></form>
+  <div class="roster-scroll"><table><thead><tr><th><input type="checkbox" form="bulk-registration-action" aria-label="Chọn tất cả" onclick="document.querySelectorAll('[data-registration-id]').forEach(x=>x.checked=this.checked)"></th><th>STT</th><th>Mã nhân viên</th><th>Họ tên</th><th>Chức vụ</th><th>Ngày làm việc</th><th>Ca làm</th><th>Số giờ</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
+  <tbody>{% for row in registrations %}<tr><th scope="row">{% if row.status == 'PENDING' %}<input type="checkbox" name="registration_ids" value="{{ row.pk }}" form="bulk-registration-action" data-registration-id>{% endif %}</th><th scope="row">{{ forloop.counter }}</th><td>{{ row.employee.employee_code }}</td><td>{{ row.employee.full_name }}</td><td>{{ row.employee.position }}</td>
+  <td>{{ row.work_date|date:"d/m/Y" }}</td>
+  <td>{{ row.shift.name }}</td><td>{{ row.duration|floatformat:1 }} giờ</td>
+  <td>{% if row.status == 'PENDING' %}Chờ duyệt{% elif row.status == 'APPROVED' %}Đã duyệt{% elif row.status == 'REJECTED' %}Từ chối{% elif row.status == 'ASSIGNED' %}Đã phân ca{% elif row.status == 'PUBLISHED' %}Đã công bố{% endif %}{% if row.rejection_reason %}<small>{{ row.rejection_reason }}</small>{% endif %}</td>
+  <td>{% if row.status == 'PENDING' %}<form method="post" class="v5-inline-actions">{% csrf_token %}<input type="hidden" name="registration_id" value="{{ row.pk }}"><button class="primary-button" name="action" value="approve_registration" title="Duyệt" aria-label="Duyệt">✓</button><button class="view-button" name="action" value="reject_registration" title="Từ chối" aria-label="Từ chối" onclick="var r=prompt('Lý do từ chối','Không đủ điều kiện');if(r===null){return false}this.form.elements['reason'].value=r">×</button><input type="hidden" name="reason" value=""></form>{% endif %}</td></tr>{% empty %}<tr><td colspan="10">Chưa có đăng ký trong tuần.</td></tr>{% endfor %}</tbody></table></div>
+  <button class="primary-button" form="bulk-registration-action" name="action" value="approve_registration">Duyệt các ca đã chọn</button>
+  <form method="post">{% csrf_token %}<button class="primary-button" name="action" value="approve_all_pending">Duyệt tất cả đăng ký hợp lệ đang chờ</button></form>
+  <a class="primary-button" href="?tab=automatic&amp;week={{ week_start|date:'Y-m-d' }}">Tối ưu phân ca</a>
+
 </section>
 {% elif tab == 'automatic' %}
 <section class="v5-card v5-stack">
@@ -47,17 +56,19 @@
   <form class="v5-forecast-filters" method="post">{% csrf_token %}
     <input type="hidden" name="registered_only" value="yes">
     {{ form.non_field_errors }}{{ form.start_date.as_field_group }}{{ form.end_date.as_field_group }}
-    <button class="primary-button" name="action" value="preview">Tạo lịch đề xuất</button>
+    <button class="primary-button" name="action" value="preview">Tối ưu phân ca</button>
   </form>
   {% if rows %}<a class="view-button" href="?tab=publish">Xem đề xuất và duyệt</a>{% endif %}
 </section>
 {% endif %}
 {% if proposal and tab == 'automatic' or proposal and tab == 'publish' %}
 <section class="v5-card v5-stack">
-  <h2>Lịch đề xuất</h2>
+  <h2>Kết quả tối ưu phân ca</h2>
+  <p>{{ week_start|date:"d/m/Y" }} – {{ week_end|date:"d/m/Y" }}</p>
+  {% include 'admin/ai/_roster_grid.html' %}
   <div class="v5-grid v5-three"><div class="v5-tile"><span>Ca đủ người</span><strong>{{ proposal.metrics.full_shifts }}</strong></div><div class="v5-tile"><span>Suất còn thiếu</span><strong>{{ proposal.metrics.missing_seats }}</strong></div><div class="v5-tile"><span>Lượt phân ca</span><strong>{{ rows|length }}</strong></div></div>
   {% for shortage in proposal.shortages %}<div class="v5-shift v5-shift-evening"><strong>{{ shortage.date }} · {{ shortage.shift }} · {{ shortage.position }} · thiếu {{ shortage.count }}</strong><p>{{ shortage.reason }}</p>{% for candidate in shortage.candidates %}<p><strong>{{ candidate.name }}</strong> · {{ candidate.reason }}</p>{% endfor %}</div>{% endfor %}
-  <div class="v5-grid">{% for row in rows %}<article class="v5-shift"><strong>{{ row.employee.full_name }}</strong><p>{{ row.day }} · {{ row.shift }} · {{ row.employee.position }}</p></article>{% empty %}{% if proposal.metrics.full_shifts and not proposal.metrics.missing_seats %}<p>Tất cả các ca trong khoảng đã chọn đã đủ người theo lịch đã duyệt.</p>{% else %}<p>Chưa có suất nào có thể phân bổ.</p>{% endif %}{% endfor %}</div>
+  <div class="v5-grid">{% for row in rows %}<article class="v5-shift"><strong>{{ row.employee.full_name }}</strong><p>{{ row.day }} · {{ row.shift }} · {{ row.employee.position }}</p>{% if tab == 'publish' %}<form method="post" class="v5-forecast-filters">{% csrf_token %}<input type="hidden" name="action" value="adjust_assignment"><input type="hidden" name="work_date" value="{{ row.day }}"><input type="hidden" name="shift_id" value="{{ row.shift_id }}"><input type="hidden" name="old_employee_id" value="{{ row.employee_id }}"><select name="new_employee_id" aria-label="Điều chỉnh nhân viên">{% for candidate in row.candidates %}<option value="{{ candidate.pk }}" {% if candidate.pk == row.employee_id %}selected{% endif %}>{{ candidate.full_name }}</option>{% endfor %}</select><button class="view-button">Cập nhật nhân viên</button></form>{% endif %}</article>{% empty %}{% if proposal.metrics.full_shifts and not proposal.metrics.missing_seats %}<p>Tất cả các ca trong khoảng đã chọn đã đủ người theo lịch đã duyệt.</p>{% else %}<p>Chưa có suất nào có thể phân bổ.</p>{% endif %}{% endfor %}</div>
   {% if tab == 'publish' %}<form method="post">{% csrf_token %}{% if rows %}{% if proposal.registered_only %}<button class="primary-button" name="action" value="publish">Duyệt và công bố lịch</button>{% else %}<button class="primary-button" name="action" value="save">Lưu lịch nháp</button>{% endif %}{% endif %} <button class="view-button" name="action" value="discard">Bỏ đề xuất</button></form>{% endif %}
 </section>
 {% elif tab == 'publish' %}

@@ -66,6 +66,7 @@ class Review(models.Model):
     menu_item=models.ForeignKey('MenuItem',on_delete=models.PROTECT,related_name='reviews')
     rating=models.PositiveSmallIntegerField(validators=[MinValueValidator(1),MaxValueValidator(5)])
     comment=models.TextField(max_length=2000,blank=True)
+    reply = models.TextField(max_length=2000, null=True, blank=True)
     is_visible=models.BooleanField(default=True)
     created_at=models.DateTimeField(auto_now_add=True)
     updated_at=models.DateTimeField(auto_now=True)
@@ -76,6 +77,7 @@ class RestaurantReview(models.Model):
     order = models.OneToOneField('Order', on_delete=models.PROTECT, related_name='restaurant_review')
     rating = models.PositiveSmallIntegerField(validators=[MinValueValidator(1), MaxValueValidator(5)])
     comment = models.TextField(max_length=2000, blank=True)
+    reply = models.TextField(max_length=2000, null=True, blank=True)
     is_visible = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -173,10 +175,20 @@ class ShiftRegistration(models.Model):
     employee = models.ForeignKey(Employee, on_delete=models.CASCADE)
     shift = models.ForeignKey(Shift, on_delete=models.CASCADE)
     work_date = models.DateField()
+    status = models.CharField(max_length=12, choices=[
+        ('PENDING', 'Chờ duyệt'),
+        ('APPROVED', 'Đã duyệt'),
+        ('REJECTED', 'Từ chối'),
+        ('ASSIGNED', 'Đã phân ca'),
+        ('PUBLISHED', 'Đã công bố'),
+    ], default='PENDING')
+    rejection_reason = models.TextField(blank=True, max_length=1000)
+    reviewed_by = models.ForeignKey(USER, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        db_table = 'customers_dailyshiftregistration'
         constraints = [models.UniqueConstraint(fields=('employee', 'shift', 'work_date'), name='unique_shift_registration')]
 
 

@@ -41,6 +41,11 @@
       const price = document.createElement('b');
       price.textContent = dish.price_display;
       text.append(title, price);
+      if (dish.quantity) {
+        const quantity = document.createElement('small');
+        quantity.textContent = dish.quantity + ' phần';
+        text.append(quantity);
+      }
       const stock = document.createElement('small');
       stock.textContent = dish.stock_label || '';
       text.append(stock);
@@ -83,7 +88,7 @@
     const feedback = shell.querySelector('.assistant-feedback');
     const retry = feedback.querySelector('[data-assistant-retry]');
     let controller;
-    let failedQuestion = '';
+    let failedRequest;
 
     function bubble(role, text, {pending = false, createdAt, dishes, sources} = {}) {
       const article = document.createElement('article');
@@ -125,6 +130,10 @@
 
     async function submit(question) {
       if (!question || controller) return;
+      const request = failedRequest?.question === question
+        ? failedRequest
+        : {question, id: crypto.randomUUID?.() || [...crypto.getRandomValues(new Uint8Array(16))]
+          .map(byte => byte.toString(16).padStart(2, '0')).join('')};
       controller = new AbortController();
       send.disabled = true;
       stop.hidden = false;
@@ -143,16 +152,17 @@
           method: 'POST',
           signal: controller.signal,
           headers: {'Content-Type': 'application/json', 'X-CSRFToken': form.querySelector('[name=csrfmiddlewaretoken]').value},
-          body: JSON.stringify({message: question}),
+          body: JSON.stringify({message: question, request_id: request.id}),
         });
         if (typeof result.answer !== 'string') throw new Error('Phản hồi chưa đầy đủ. Vui lòng thử lại.');
+        failedRequest = null;
         pending.remove();
         bubble('assistant', result.answer, {dishes: result.dishes, sources: result.sources});
       } catch (error) {
         userMessage.remove();
-        failedQuestion = question;
+        failedRequest = request;
         if (!input.value.trim()) input.value = question;
-        feedback.querySelector('span').textContent = timedOut ? 'Trợ lý phản hồi quá lâu.' :
+        feedback.querySelector('span').textContent = timedOut ? 'Trợ lý chưa phản hồi kịp. Bấm Thử lại để kiểm tra kết quả.' :
           controller.signal.aborted ? 'Đã dừng chờ phản hồi.' :
           error instanceof TypeError ? 'Mất kết nối. Hãy kiểm tra mạng.' : error.message;
         feedback.hidden = false;
@@ -167,7 +177,7 @@
     }
 
     stop.addEventListener('click', () => controller?.abort());
-    retry.addEventListener('click', () => submit(input.value.trim() || failedQuestion));
+    retry.addEventListener('click', () => submit(input.value.trim() || failedRequest?.question));
     form.addEventListener('submit', event => {
       event.preventDefault();
       submit(input.value.trim());

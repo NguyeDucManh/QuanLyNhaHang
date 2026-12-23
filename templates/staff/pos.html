@@ -1,15 +1,14 @@
-{% load static %}
-<div class="pos-layout pos-workspace" data-pos-structure="service-catalog-kitchen" data-kitchen-access="{{ rbac_access.view_kitchen|yesno:'true,false' }}">
+{% load static ui_vi %}
+<div class="pos-layout pos-workspace" data-pos-structure="service-catalog-kitchen" data-kitchen-access="{{ rbac_access.view_order_items|yesno:'true,false' }}">
 {% if pos_service_dispatch %}
 <section class="panel"><h2>Bàn tôi phụ trách</h2><p data-service-notice role="status"></p>
 {% for assignment in pos_my_service %}
 <article data-service-table="{{ assignment.table.code }}"><h3>Bàn {{ assignment.table.code }}</h3><p>{{ assignment.work_schedule.shift.name }}</p>
 <a href="{% url 'admin_order_detail' assignment.order_id %}">{{ assignment.order.order_number }}</a>
-<ul>{% if rbac_access.view_kitchen %}{% for item in assignment.order.items.all %}<li {% if item.kitchen_status == 'READY' %}data-service-ready="{{ item.pk }}"{% endif %}>{{ item.item_name }} × {{ item.quantity }} · {{ item.get_kitchen_status_display }}</li>{% endfor %}{% endif %}</ul>
-{% for message in assignment.support_messages %}<p><a href="{% url 'chat_detail' message.conversation_id %}">{{ message.content }}</a> · {{ message.created_at|date:'H:i' }}</p>{% endfor %}
+<ul>{% if rbac_access.view_order_items %}{% for item in assignment.order.items.all %}<li {% if item.kitchen_status == 'READY' %}data-service-ready="{{ item.pk }}"{% endif %}>{{ item.item_name }} × {{ item.quantity }} · {{ item|kitchen_stage }}</li>{% endfor %}{% endif %}</ul>
+{% for notice in assignment.service_notices %}<p>{% if notice.action == 'TABLE_PAYMENT_REQUESTED' %}Yêu cầu thanh toán{% else %}Gọi nhân viên hỗ trợ{% endif %} · {{ notice.created_at|date:'H:i' }}</p>{% endfor %}
 </article>
 {% empty %}<p>Chưa có bàn được giao trong ca hiện tại.</p>{% endfor %}
-<p><a href="{% url 'chat' %}">Yêu cầu hỗ trợ và thanh toán</a></p>
 </section>
 {% endif %}
 <div class="pos-service-row">{% include 'staff/pos_floor.html' %}{% include 'staff/pos_bill.html' %}</div>

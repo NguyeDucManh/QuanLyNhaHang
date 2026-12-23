@@ -24,6 +24,15 @@ TRANSITION_LABELS = {'CONFIRMED':'Xác nhận đơn','PREPARING':'Chuyển sang 
 ACTIVE_ORDER_STATUSES = (Order.Status.PENDING, Order.Status.CONFIRMED, Order.Status.PREPARING)
 
 
+def unpaid_checked_in_orders(table):
+    from .booking_service import bookings_for_table
+
+    bookings = bookings_for_table(Booking.objects.filter(visit__state='CHECKED_IN'), table.pk)
+    return Order.objects.filter(status=Order.Status.COMPLETED, booking_id__in=bookings.values('pk')).exclude(
+        invoice__status='PAID',
+    )
+
+
 @with_actor
 @transaction.atomic
 def create_order(*, actor, items, request_key, customer=None, table=None, order_type=Order.Type.TAKEAWAY, discount_amount=0, note='', open_qr_session=False):
@@ -49,14 +58,18 @@ def _create_order(*, actor, items, request_key, customer, table, order_type, dis
     if order_type not in Order.Type.values:
         raise ValidationError('Hình thức đặt món không hợp lệ.')
     if order_type==Order.Type.DINE_IN:
-        from .booking_service import lock_areas, overlapping_bookings
+        from .booking_service import lock_areas, overlaps, table_has_checked_in_group
         from django.utils import timezone
         lock_areas()
         table=RestaurantTable.objects.select_for_update(of=('self',)).select_related('area').filter(pk=getattr(table,'pk',None)).first()
         if not table or not table.is_active or not table.area.is_active or table.status==RestaurantTable.Status.MAINTENANCE:
             raise ValidationError('Bàn không phù hợp để tạo đơn.')
+        if table.status == 'OCCUPIED' and unpaid_checked_in_orders(table).exists():
+            raise ValidationError('Bàn còn hóa đơn chưa thanh toán.')
+        if table_has_checked_in_group(table.pk):
+            raise ValidationError('Bàn đang thuộc nhóm được phục vụ. Vui lòng sử dụng đơn hiện tại.')
         now = timezone.now()
-        if overlapping_bookings(now, now + timezone.timedelta(microseconds=1)).filter(table=table).exists():
+        if overlaps(table.pk, now, now + timezone.timedelta(microseconds=1)):
             raise ValidationError('Bàn có đặt chỗ trong khung giờ này. Mở đơn từ đặt bàn để giữ liên kết và tiền cọc.')
         if open_qr_session:
             from .table_assignment_service import staff_table_ids
@@ -156,7 +169,8 @@ def transition_order(order_id,new_status,*,actor):
     if new_status==Order.Status.COMPLETED:
         if booking and booking.status==Booking.Status.CONFIRMED:
             booking.status=Booking.Status.COMPLETED;booking.save(update_fields=['status'])
-    release_table = new_status == Order.Status.COMPLETED or (
+    checked_in = booking and getattr(getattr(booking, 'visit', None), 'state', None) == 'CHECKED_IN'
+    release_table = (new_status == Order.Status.COMPLETED and not checked_in) or (
         new_status == Order.Status.CANCELLED and not booking
         and order.items.filter(extras__has_key='qr_submission').exists()
     )
@@ -180,10 +194,11 @@ def open_order_from_booking(booking_id, *, actor):
 
 def _open_order_from_booking(booking_id, *, actor):
     # Same lock order as allocation/cancellation: Area -> Table -> Booking -> Order.
-    from .booking_service import lock_areas
+    from .booking_service import lock_areas, lock_booking_tables
     areas = lock_areas()
     snapshot = Booking.objects.get(pk=booking_id)
-    table = RestaurantTable.objects.select_for_update().get(pk=snapshot.table_id) if snapshot.table_id else None
+    tables = lock_booking_tables(snapshot)
+    table = tables.get(snapshot.table_id)
     booking = Booking.objects.select_for_update().get(pk=booking_id)
     existing = Order.objects.filter(booking=booking).first()
     from .table_assignment_service import staff_table_ids
@@ -202,9 +217,9 @@ def _open_order_from_booking(booking_id, *, actor):
         raise ValidationError('Tiền cọc bắt buộc chưa được xác nhận.')
     if table is None or not table.is_active or not areas[table.area_id].is_active or table.status == RestaurantTable.Status.MAINTENANCE:
         raise ValidationError('Booking cần có bàn và khu vực đang phục vụ.')
-    if table.capacity < booking.guests:
+    if sum(row.capacity for row in tables.values()) < booking.guests:
         raise ValidationError('Bàn không đủ sức chứa cho Booking.')
-    if Order.objects.filter(table=table,status__in=ACTIVE_ORDER_STATUSES).filter(
+    if Order.objects.filter(table_id__in=tables,status__in=ACTIVE_ORDER_STATUSES).filter(
             Q(booking__isnull=True)|Q(booking__start_time__lt=booking.end_time,booking__end_time__gt=booking.start_time)).exists():
         raise ValidationError('Bàn đang có đơn phục vụ chưa hoàn thành; không mở trùng bàn.')
     order = save_validated(Order(booking=booking, customer_id=booking.user_id, table=table,
@@ -274,6 +289,14 @@ def append_order_item(order, *, menu_item_id, quantity, note='', toppings=None):
     menu = MenuItem.objects.select_for_update().select_related('category').filter(pk=menu_item_id).first()
     if not menu or not menu.is_available or not menu.category.is_active or menu.price is None:
         raise ValidationError('Món không tồn tại, ngừng phục vụ hoặc chưa niêm yết giá.')
+    from collections import defaultdict
+    from .menu_service import validate_stock_quantities
+    quantities = defaultdict(int)
+    for item_id, item_quantity in order.items.filter(
+            kitchen_status=OrderItem.KitchenStatus.DRAFT).values_list('menu_item_id', 'quantity'):
+        quantities[item_id] += item_quantity
+    quantities[menu.pk] += quantity
+    validate_stock_quantities(quantities)
     # Separate lines preserve source, price and note, even for the same menu item.
     from .commerce_service import topping_snapshot
     tops=topping_snapshot(menu,[getattr(t,'pk',t) for t in (toppings or [])])

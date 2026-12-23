@@ -50,30 +50,30 @@ const serverPage=document.body.dataset.adminPage;
 const serverContent=document.getElementById('server-content')?.innerHTML||'';
 const pageHref=page=>adminRoutes[page]||adminRoutes.home+'#'+page;
 const groups=[
-['QUẢN LÝ NHÀ HÀNG',[['menu','book','Thực đơn'],['categories','book','Danh mục'],['toppings','book','Topping'],['combos','book','Combo'],['reviews','chat','Đánh giá'],['restaurant-info','pin','Thông tin nhà hàng'],['areas','pin','Quản lý khu vực'],['tables','table','Quản lý bàn'],['bookings','calendar','Đặt bàn'],['booking-monitor','calendar','Theo dõi đặt bàn'],['orders','receipt','Đơn hàng'],['kitchen','utensils','Bếp'],['payments','wallet','Hóa đơn & Thanh toán']]],
+['QUẢN LÝ NHÀ HÀNG',[['menu','book','Thực đơn'],['categories','book','Danh mục'],['toppings','book','Món thêm'],['combos','book','Phần ăn kết hợp'],['reviews','chat','Đánh giá'],['restaurant-info','pin','Thông tin nhà hàng'],['areas','pin','Quản lý khu vực'],['tables','table','Quản lý bàn'],['bookings','calendar','Đặt bàn'],['booking-monitor','calendar','Theo dõi đặt bàn'],['orders','receipt','Đơn hàng'],['kitchen','utensils','Bếp'],['payments','wallet','Hóa đơn & Thanh toán']]],
 ['QUẢN LÝ KHO',[['ingredients','leaf','Nguyên liệu'],['transactions','truck','Nhập / Xuất kho'],['suppliers','users','Nhà cung cấp'],['recipes','tools','Công thức món'],['stock-alerts','alert','Tồn kho & Cảnh báo']]],
 ['NHÂN SỰ',[['employees','user','Danh sách nhân viên'],['positions','briefcase','Chức vụ'],['shifts','clock','Ca làm việc'],['schedules','calendar','Lịch làm việc'],['attendance','clock','Chấm công'],['payroll','wallet','Bảng lương']]],
 
-['AI',[['ai-dashboard','grid','Tổng quan AI'],['ai-forecast','chart','Dự báo nhu cầu'],['ai-inventory','leaf','Dự báo nguyên liệu'],['ai-schedule','calendar','Tối ưu phân ca GA'],['recommendation-demo','utensils','Gợi ý món ăn'],['ai-faces','user','Quản lý khuôn mặt'],['ai-chatbot','bot','Trợ lý nhà hàng']]],
+['Dự báo và hỗ trợ',[['ai-forecast','chart','Dự báo doanh thu'],['ai-inventory','leaf','Dự báo nguyên liệu'],['ai-schedule','calendar','Xếp lịch làm việc'],['recommendation-demo','utensils','Gợi ý món ăn'],['ai-faces','user','Chấm công khuôn mặt'],['ai-chatbot','bot','Trợ lý nhà hàng']]],
 ['BÁO CÁO',[['reports','chart','Thống kê & Báo cáo']]],
-['HỆ THỐNG',[['messages','chat','Chat hỗ trợ'],['location-settings','pin','Vị trí & chấm công'],['accounts','shield','Quản lý tài khoản']]]
+['HỆ THỐNG',[['location-settings','pin','Vị trí & chấm công'],['accounts','shield','Quản lý tài khoản']]]
 ];
 const moduleAccess={menu:'view_menu',areas:'view_areas',tables:'view_tables',bookings:'view_bookings','booking-monitor':'view_bookings',orders:'view_orders',kitchen:'view_kitchen',payments:'view_payments',ingredients:'view_ingredients',transactions:'view_transactions',suppliers:'view_suppliers',recipes:'view_recipes','stock-alerts':'view_stock_alerts'};
-groups.find(g=>g[0]==='QUẢN LÝ KHO')[1].push(['purchase-orders','truck','Đơn mua hàng'],['food-cost','chart','Giá vốn món']);
+groups.find(g=>g[0]==='QUẢN LÝ KHO')[1].push(['purchase-orders','truck','Đơn mua hàng']);
 groups.find(g=>g[0]==='QUẢN LÝ NHÀ HÀNG')[1].push(['waitlist','calendar','Danh sách chờ bàn'],['loyalty','users','Thành viên']);
 groups.find(g=>g[0]==='HỆ THỐNG')[1].push(['audit-log','receipt','Nhật ký hệ thống']);
-Object.assign(moduleAccess,Object.fromEntries(['purchase-orders','food-cost','loyalty','audit-log','waitlist'].map(k=>[k,k])));
+Object.assign(moduleAccess,Object.fromEntries(['purchase-orders','loyalty','audit-log','waitlist'].map(k=>[k,k])));
 Object.assign(moduleAccess,{'ai-schedule':'ai-schedule','recommendation-demo':'recommendation-demo'});
 Object.assign(moduleAccess,Object.fromEntries(['ai-dashboard','ai-forecast','ai-inventory','ai-faces'].map(k=>[k,k])));
 Object.assign(moduleAccess,{'categories':'view_menu','location-settings':'ai-dashboard','ai-chatbot':'ai-dashboard'});
-Object.assign(moduleAccess,Object.fromEntries(['toppings','combos','combo-items','promotions','reviews','restaurant-info','employees','positions','shifts','schedules','attendance','payroll','periods','messages','reports'].map(k=>[k,k])));
+Object.assign(moduleAccess,Object.fromEntries(['toppings','combos','combo-items','promotions','reviews','restaurant-info','employees','positions','shifts','schedules','attendance','payroll','periods','reports'].map(k=>[k,k])));
 const visibleGroups=groups.map(g=>[g[0],g[1].filter(e=>(!!adminRoutes[e[0]])&&(access.is_admin||access[moduleAccess[e[0]]]))]).filter(g=>g[1].length);
 const entries=[...(access.role==='STAFF'?[]:[['dashboard','grid','Tổng quan']]),...visibleGroups.flatMap(g=>g[1])];
 const orders=readJSON('recent-orders',[]);
 const statusNames={PENDING:'Chờ xác nhận',CONFIRMED:'Đã xác nhận',PREPARING:'Đang chuẩn bị',COMPLETED:'Hoàn thành',CANCELLED:'Đã hủy'};
 const dishes=readJSON('restaurant-catalog',[]);
 const stocks=readJSON('low-stocks',[]);
-const currency=n=>n === null ? 'Liên hệ' : new Intl.NumberFormat('vi-VN').format(n)+' ₫';
+const currency=n=>n === null ? 'Liên hệ' : new Intl.NumberFormat('vi-VN').format(n) + ' VND';
 const foodImage=d=>escapeHTML(d.image);
 const pill=s=>'<span class="status '+({PENDING:'pending',CONFIRMED:'pending',PREPARING:'preparing',COMPLETED:'complete',CANCELLED:'pending'}[s]||'pending')+'">'+escapeHTML(statusNames[s]||s)+'</span>';
 const navLink=e=>'<a class="nav-link" href="'+escapeHTML(pageHref(e[0]))+'" data-page="'+e[0]+'">'+icon(e[1])+'<span>'+e[2]+'</span></a>';
@@ -81,7 +81,7 @@ document.getElementById('app').innerHTML=`
 <aside class="sidebar" aria-label="Điều hướng chính"><a href="${escapeHTML(pageHref('dashboard'))}" class="brand"><span class="brand-mark">${icon('utensils')}</span><span><strong>SMART RESTAURANT</strong><small>Không gian quản trị</small></span></a>
 <nav class="navigation">${access.role==='STAFF'?'':navLink(entries[0])}${visibleGroups.map(g=>'<p class="nav-group">'+g[0]+'</p>'+g[1].map(navLink).join('')).join('')}</nav><div class="sidebar-foot"><span class="live-dot"></span>Không gian quản trị nhà hàng</div></aside>
 <button class="sidebar-backdrop" aria-label="Đóng menu"></button>
-<div class="workspace"><header class="topbar"><div class="top-left"><button class="icon-button" id="menu-toggle" aria-label="Ẩn hoặc hiện menu" aria-expanded="true">${icon('menu')}</button><form class="search" id="search-form" role="search">${icon('search')}<input id="global-search" type="search" aria-label="Tìm kiếm" placeholder="Tìm kiếm món ăn, đơn hàng, nhân viên, bàn..." autocomplete="off"><kbd>Ctrl K</kbd></form></div><div class="top-right"><button class="icon-button" data-action="notifications" aria-label="Thông báo">${icon('bell')}<span class="badge">${businessSummary.low_stock_count}</span></button><button class="icon-button" data-action="messages" aria-label="Tin nhắn">${icon('chat')}</button><span class="top-divider"></span><button class="profile" data-action="profile" aria-label="Thông tin quản trị viên"><span class="avatar">ĐM</span><span class="profile-text"><strong>Nguyễn Đức Mạnh</strong><small>Quản trị viên</small></span>${icon('chevron')}</button></div></header>
+<div class="workspace"><header class="topbar"><div class="top-left"><button class="icon-button" id="menu-toggle" aria-label="Ẩn hoặc hiện menu" aria-expanded="true">${icon('menu')}</button><form class="search" id="search-form" role="search">${icon('search')}<input id="global-search" type="search" aria-label="Tìm kiếm" placeholder="Tìm kiếm món ăn, đơn hàng, nhân viên, bàn..." autocomplete="off"><kbd>Ctrl K</kbd></form></div><div class="top-right"><button class="icon-button" data-action="notifications" aria-label="Thông báo">${icon('bell')}<span class="badge">${businessSummary.low_stock_count}</span></button><span class="top-divider"></span><button class="profile" data-action="profile" aria-label="Thông tin quản trị viên"><span class="avatar">ĐM</span><span class="profile-text"><strong>Nguyễn Đức Mạnh</strong><small>Quản trị viên</small></span>${icon('chevron')}</button></div></header>
 <main id="main" tabindex="-1"></main></div>
 <dialog id="detail-dialog" aria-labelledby="dialog-title"><div class="dialog-head"><h2 id="dialog-title"></h2><button class="icon-button" id="close-dialog" aria-label="Đóng">${icon('close')}</button></div><div class="dialog-body" id="dialog-body"></div></dialog>`;
 const main=document.getElementById('main');
@@ -133,7 +133,9 @@ function drawChart(days){
 function heading(title,description){return '<div class="module-heading"><div><h1>'+title+'</h1><p>'+description+'</p></div><a class="view-button" href="#dashboard">Về tổng quan</a></div>';}
 function route(){
 const page=serverPage||location.hash.slice(1)||(access.role==='STAFF'?entries[0]?.[0]:'dashboard');
-const entry=entries.find(e=>e[0]===({'combo-items':'combos',periods:'payroll'}[page]||page));
+const entry=serverPage==='personal-profile'
+  ? ['personal-profile', 'user', 'Tài khoản của tôi']
+  : entries.find(e=>e[0]===({'combo-items':'combos',periods:'payroll'}[page]||page));
 if(!entry){main.innerHTML='<section class="panel module-placeholder"><h1>Không có quyền truy cập khu vực này</h1></section>';return;}
 if(adminRoutes[page]&&page!==serverPage){location.href=adminRoutes[page];return;}
 document.querySelectorAll('.nav-link').forEach(a=>{const active=a.dataset.page===entry[0];a.classList.toggle('active',active);if(active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});
@@ -172,7 +174,7 @@ const orderButton=e.target.closest('[data-order]');if(orderButton){const o=order
 const dishButton=e.target.closest('[data-dish]');if(dishButton){const d=dishes[Number(dishButton.dataset.dish)];openDialog(d.name,'<img src="'+foodImage(d)+'" alt="'+escapeHTML(d.name)+'" style="width:100%;height:220px;object-fit:cover;border-radius:10px"><div class="detail-row"><span>Giá bán</span><strong>'+currency(d.price)+'</strong></div><div class="detail-row"><span>Danh mục</span><strong>'+escapeHTML(d.category_label)+'</strong></div><div class="detail-row"><span>Trạng thái</span><strong>'+escapeHTML(d.status)+'</strong></div>'+menuActions(d));}
 const action=e.target.closest('[data-action]')?.dataset.action;
 if(action==='notifications')openDialog('Thông báo','<p>Cảnh báo tồn kho hiện tại: '+businessSummary.low_stock_count+' nguyên liệu. Xem mục Tồn kho & Cảnh báo.</p>');
-if(action==='messages')location.href=pageHref('messages');
+
 if(action==='profile')openDialog('Tài khoản','<div class="detail-row"><span>Họ và tên</span><strong>'+escapeHTML(adminName())+'</strong></div><div class="detail-row"><span>Vai trò</span><strong>'+escapeHTML(({ADMIN:'Quản trị viên',MANAGER:'Quản lý',STAFF:'Nhân viên',CUSTOMER:'Khách hàng'}[access.role]||access.role))+'</strong></div><div class="dialog-actions"><button type="button" onclick="document.getElementById(\'admin-logout-form\').requestSubmit()">Đăng xuất</button></div>');
 if(e.target.closest('[data-search-page]')){location.href=pageHref(e.target.closest('[data-search-page]').dataset.searchPage);dialog.close();}
 });
@@ -205,6 +207,12 @@ logoutButton.type = 'submit';
 logoutButton.setAttribute('form','admin-logout-form');
 logoutButton.className = 'view-button';
 logoutButton.textContent = 'Đăng xuất';
+const personalWork = document.getElementById('personal-work-link');
+if (personalWork) {
+  personalWork.hidden = false;
+  personalWork.className = 'view-button';
+  document.querySelector('.top-right').appendChild(personalWork);
+}
 document.querySelector('.top-right').appendChild(logoutButton);
 window.addEventListener('hashchange',route);
 window.addEventListener('resize',syncMenu);

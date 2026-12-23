@@ -2,7 +2,7 @@
 <section class="staff-card payroll-summary">
   <h2>{% if payroll.paid_at %}Thu nhập thực nhận đã ghi nhận chi trả{% else %}Thu nhập thực nhận dự kiến{% endif %}</h2>
   <p><strong>{{ payroll.net_salary|money }}</strong> · Tổng thu nhập {{ payroll.gross_salary|money }}</p>
-  <p>{{ standard_hours }} giờ chuẩn · Đơn giá {{ hourly_rate|money }}/giờ</p>
+  {% if payroll.calculation_snapshot.policy == 'hourly' %}<p>{{ payroll.calculation_snapshot.worked_shifts|length }} ca đã làm · Đơn giá {{ hourly_rate|money }}/giờ</p>{% elif payroll.calculation_snapshot.policy == 'monthly' %}<p>Lương cố định {{ payroll.base_salary|money }}/tháng</p>{% else %}<p>{{ standard_hours }} giờ chuẩn · Đơn giá {{ hourly_rate|money }}/giờ</p>{% endif %}
   <p>{{ payroll.employee.employee_code }} · {{ payroll.employee.position.name }}</p>
   <button type="button" onclick="window.print()">In phiếu lương</button>
 </section>

@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('customers', '0024_table_qr_ordering'),
+        ('customers', '0024_membership_policy_discounts'),
     ]
 
     operations = [

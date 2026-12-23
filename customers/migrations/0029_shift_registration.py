@@ -7,7 +7,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('customers', '0028_preserve_weekly_roster'),
+        ('customers', '0028_restaurant_reviews'),
     ]
 
     operations = [
@@ -21,7 +21,6 @@ class Migration(migrations.Migration):
                 ('shift', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to='customers.shift')),
             ],
             options={
-                'db_table': 'customers_dailyshiftregistration',
                 'constraints': [models.UniqueConstraint(fields=('employee', 'shift', 'work_date'), name='unique_shift_registration')],
             },
         ),

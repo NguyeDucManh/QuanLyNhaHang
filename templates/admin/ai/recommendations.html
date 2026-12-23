@@ -1,28 +1,79 @@
 {% extends 'index.html' %}
 {% load static money %}
+{% block admin_title %}Gợi ý món ăn{% endblock %}
 {% block admin_content %}
 <link rel="stylesheet" href="{% static 'ui/operational-v5.css' %}">
+<style>
+.recommendation-profile {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.65rem;margin:0}
+.recommendation-profile > div {background:#e4ece1;border-radius:8px;padding:.65rem}
+.recommendation-profile dt {color:#416257;font-size:.82rem}
+.recommendation-profile dd {margin:.2rem 0 0;font-weight:700;color:#124d3d}
+@media (max-width:600px) {
+  .recommendation-profile {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .recommendation-profile > div:last-child {grid-column:1/-1}
+}
+.recommendation-bars {display:grid;gap:.5rem;max-width:42rem}
+.recommendation-bars label {display:grid;grid-template-columns:minmax(0,1fr) minmax(5rem,1fr) auto;gap:.65rem;align-items:center}
+.recommendation-bars meter {width:100%;height:1rem}
+.recommendation-cards {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%, 15rem),1fr));gap:1rem;align-items:stretch}
+.recommendation-cards article {display:flex;flex-direction:column}
+.recommendation-cards article > details:first-of-type {margin-top:auto}
+.recommendation-evaluation {max-width:100%;overflow-x:auto}
+.recommendation-evaluation th,.recommendation-evaluation td {padding:.55rem;white-space:nowrap}
+</style>
 <div class="sr-v5">
-<header><h1>Gợi ý món ăn</h1><p>Dựa trên hóa đơn đã tất toán, trừ hoàn tiền toàn phần, giao dịch mô phỏng và món đã hủy.</p></header>
+<header><h1>Gợi ý món ăn</h1><p>{% if source == "real" %}Giao dịch vận hành{% elif source == "demo" %}Giao dịch mô phỏng phục vụ nghiên cứu{% else %}Nghiên cứu · Kết hợp giao dịch vận hành và mô phỏng{% endif %}</p><p>Dựa trên hóa đơn đã tất toán, trừ hóa đơn hoàn tiền toàn phần và món đã hủy.</p></header>
 <form class="v5-card v5-row" method="get"><label>Khách hàng <select name="customer">{% for user in customers %}<option value="{{ user.pk }}"{% if selected.pk == user.pk %} selected{% endif %}>{{ user.get_full_name|default:user.username }}</option>{% endfor %}</select></label><button class="view-button">Xem phân tích</button></form>
+{% if not research %}
 <section class="v5-card v5-stack">
-<h2>Hồ sơ và sở thích</h2><p>Thẻ gợi ý chatbot đã gửi · {{ chat_cards_issued }}. Chưa có dữ liệu đo lượt xem, lượt chọn và mua theo nguồn gợi ý.</p>{% if favorites %}<details><summary>Món thường mua</summary><ul>{% for name,count in favorites %}<li>{{ name }} · {{ count }} phần</li>{% endfor %}</ul></details>{% endif %}
-{% if selected %}<p><strong>{{ selected.get_full_name|default:selected.username }}</strong> · {{ selected.username }} · {{ portions }} phần đã mua</p>{% endif %}
-{% if price_range %}<p>Khoảng giá đã mua · {{ price_range.0|money }} – {{ price_range.1|money }}</p>{% endif %}
-{% for name,count in categories %}<div><label>{{ name }} · {{ count }} phần <meter min="0" max="{{ portions }}" value="{{ count }}">{{ count }}</meter></label></div>{% empty %}<p>Chưa có lịch sử mua đủ điều kiện.</p>{% endfor %}
-{% if history %}<details><summary>Lịch sử gọi món gần đây</summary><ul>{% for line in history %}<li>{{ line.order.invoice.paid_at|date:"d/m/Y" }} · {{ line.item_name }} × {{ line.quantity }} · {{ line.unit_price|money }}</li>{% endfor %}</ul></details>{% endif %}
+  <h2>Thông tin khách hàng</h2>
+  {% if selected %}<p><strong>{{ selected.get_full_name|default:selected.username }}</strong> · {{ selected.username }}</p>{% endif %}
+  <dl class="recommendation-profile">
+    <div><dt>Đơn đã tất toán</dt><dd>{{ order_count }}</dd></div>
+    <div><dt>Phần đã mua</dt><dd>{{ portions }}</dd></div>
+    <div><dt>Nhóm gọi nhiều nhất</dt><dd>{{ top_categories.0.0|default:"Chưa xác định" }}</dd></div>
+  </dl>
 </section>
-<section class="v5-stack"><h2>Top 5 món gợi ý</h2>
-<p>{% if mode == 'hybrid' %}Hybrid · Trọng số cộng tác {{ alpha|floatformat:2 }}, phần còn lại từ nội dung.{% elif mode == 'content' %}Content-Based · Chưa có đủ tín hiệu mua chung từ khách khác.{% else %}Khách mới · Ưu tiên món bán nhiều từ hóa đơn đủ điều kiện.{% endif %}</p>
-<p data-metric="Cosine similarity">Điểm nội dung dùng độ tương đồng cosine theo danh mục, nhóm giá và nguyên liệu. Với đề xuất cá nhân, ưu tiên món chưa mua và trừ 0,12 điểm cho mỗi món cùng danh mục đã chọn.</p>
-<div class="v5-grid v5-three">{% for row in recommendations %}<article class="v5-card v5-stack">
-<img src="{{ row.dish.image }}" alt="{{ row.item.name }}" loading="lazy" style="width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:8px">
-<h3>{{ forloop.counter }}. {{ row.item.name }}</h3><strong>{{ row.item.price|money }}</strong><p>{{ row.reason }}</p><p>{{ row.dish.stock_label }}</p>
-{% if row.score != None %}<dl><div class="v5-field"><dt>Content-Based</dt><dd>{{ row.content|floatformat:3 }}</dd></div><div class="v5-field"><dt>Collaborative</dt><dd>{{ row.collaborative|floatformat:3|default:"—" }}</dd></div><div class="v5-field"><dt>Điểm phù hợp</dt><dd>{{ row.score|floatformat:3 }}</dd></div><div class="v5-field"><dt>Sau xếp hạng</dt><dd>{{ row.rank_score|floatformat:3 }}</dd></div></dl>{% endif %}
-</article>{% empty %}<p>Chưa có món đủ điều kiện phục vụ.</p>{% endfor %}</div>
+<button class="view-button" type="button" data-action-tone="detail" data-popup-open="dining-history">Lịch sử gọi món</button>
+<dialog class="management-popup" id="dining-history" aria-labelledby="dining-history-title">
+  <header><h2 id="dining-history-title">Lịch sử gọi món</h2><form method="dialog"><button class="view-button" data-action-tone="cancel">Đóng</button></form></header>
+  <p role="status" data-popup-status></p>
+  {% include "admin/ai/_dining_history.html" %}
+</dialog>
+<section class="v5-card v5-stack">
+  <h2>Thống kê món thường gọi</h2>
+  {% if frequent_dishes %}
+  <div class="table-scroll recommendation-evaluation" tabindex="0" aria-label="Thống kê món thường gọi">
+    <table><thead><tr><th scope="col">Món</th><th scope="col">Số đơn có món</th><th scope="col">Tổng số suất</th></tr></thead><tbody>
+    {% for dish in frequent_dishes|slice:":5" %}<tr><th scope="row">{{ dish.name }}</th><td>{{ dish.orders }}</td><td>{{ dish.portions }}</td></tr>{% endfor %}
+    </tbody></table>
+  </div>
+  {% if frequent_dishes|length > 5 %}<details><summary>Xem thêm món đã gọi</summary><ul>{% for dish in frequent_dishes|slice:"5:" %}<li>{{ dish.name }} · {{ dish.orders }} đơn · {{ dish.portions }} suất</li>{% endfor %}</ul></details>{% endif %}
+  {% else %}<p>Chưa có lịch sử gọi món để thống kê.</p>{% endif %}
 </section>
-<section class="v5-card v5-stack"><h2>Đánh giá theo thời gian</h2>
-{% for method, metrics in evaluation.items %}<p>{{ method }} · {% if metrics.users %}{{ metrics.users }} khách · Precision@5 {{ metrics.precision_at_5|floatformat:3 }} · Recall@5 {{ metrics.recall_at_5|floatformat:3 }} · F1 {{ metrics.f1_at_5|floatformat:3 }} · Hit Rate {{ metrics.hit_rate|floatformat:3 }} · NDCG {{ metrics.ndcg_at_5|floatformat:3 }} · Coverage {{ metrics.coverage|floatformat:3 }} · Diversity {{ metrics.diversity|floatformat:3 }}{% else %}Chưa có khách đủ điều kiện trong tập kiểm tra.{% endif %}</p>{% empty %}<p>Chưa đủ mốc giao dịch thật để tính Precision@5 và Recall@5.</p>{% endfor %}
+<section class="v5-stack">
+  <h2>Top 3 món gợi ý</h2>
+  <div class="recommendation-cards">{% for row in recommendations %}
+    <article class="v5-card v5-stack">
+      <img src="{{ row.dish.image }}" alt="{{ row.item.name }}" loading="lazy" style="width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:8px">
+      <h3>{{ row.item.name }}</h3><strong>{{ row.item.price|money }}</strong><p>{{ row.reason }}</p>
+    </article>
+  {% empty %}<p>Chưa có món đang phục vụ với đủ nguyên liệu để chế biến.</p>{% endfor %}</div>
+  <a href="?customer={{ selected.pk }}&amp;research=1">Kết quả đánh giá gợi ý</a>
+</section>
+{% else %}
+<a href="?customer={{ selected.pk }}">Quay lại hồ sơ và gợi ý</a>
+<section class="v5-card v5-stack"><h2>Đánh giá chất lượng mô hình gợi ý</h2>
+<span hidden data-metric="Cosine similarity"></span>
+<p>Nguồn đánh giá · {% if source == 'real' %}Giao dịch vận hành{% elif source == 'demo' %}Giao dịch mô phỏng{% else %}Dữ liệu kết hợp phục vụ nghiên cứu{% endif %}</p>
+{% for label, dates in evaluation_periods.items %}<p>{{ label }} · {{ dates.0|date:"d/m/Y H:i" }} – {{ dates.1|date:"d/m/Y H:i" }}</p>{% endfor %}
+{% if evaluation %}<div class="recommendation-evaluation" tabindex="0" aria-label="So sánh ba phương pháp"><table>
+<thead><tr><th>Phương pháp</th><th>Khách</th><th>Precision@5</th><th>Recall@5</th><th>F1</th><th>Hit Rate</th><th>NDCG@5</th><th>Coverage</th><th>Diversity</th></tr></thead>
+<tbody>{% for method, metrics in evaluation.items %}<tr><th scope="row">{{ method }}</th><td>{{ metrics.users }}</td>{% if metrics.users %}<td>{{ metrics.precision_at_5|floatformat:3 }}</td><td>{{ metrics.recall_at_5|floatformat:3 }}</td><td>{{ metrics.f1_at_5|floatformat:3 }}</td><td>{{ metrics.hit_rate|floatformat:3 }}</td><td>{{ metrics.ndcg_at_5|floatformat:3 }}</td><td>{{ metrics.coverage|floatformat:3 }}</td><td>{{ metrics.diversity|floatformat:3 }}</td>{% else %}<td colspan="7">Chưa đủ dữ liệu đánh giá</td>{% endif %}</tr>{% endfor %}</tbody></table></div>
+<div class="recommendation-bars">{% for method, metrics in evaluation.items %}{% if metrics.users %}<label>{{ method }} · NDCG@5 <meter min="0" max="1" value="{{ metrics.ndcg_at_5|floatformat:'3u' }}"></meter><span>{{ metrics.ndcg_at_5|floatformat:3 }}</span></label><label>{{ method }} · Precision@5 <meter min="0" max="1" value="{{ metrics.precision_at_5|floatformat:'3u' }}"></meter><span>{{ metrics.precision_at_5|floatformat:3 }}</span></label>{% endif %}{% endfor %}</div>
+{% else %}<p>Chưa đủ mốc giao dịch để chia tập đánh giá theo thời gian.</p>{% endif %}
+<details><summary>Cách đọc kết quả</summary><p>Hai tập đầu được gộp để tính điểm, tập cuối dùng đối chiếu. Precision đo tỷ lệ đúng trong 5 gợi ý, Recall đo tỷ lệ món mua được tìm thấy, F1 cân bằng hai tỷ lệ. Hit Rate đo tỷ lệ khách nhận ít nhất một gợi ý đúng. NDCG ưu tiên gợi ý đúng ở vị trí đầu. Coverage đo độ phủ thực đơn, Diversity đo mức đa dạng danh mục.</p></details>
 <p>Ít khách mua lặp hoặc ít món được nhiều khách cùng mua làm tín hiệu cộng tác thưa. Ưu tiên món mới cũng có thể giảm điểm khi khách mua lại món cũ trong tập kiểm tra.</p></section>
+{% endif %}
 </div>
 {% endblock %}

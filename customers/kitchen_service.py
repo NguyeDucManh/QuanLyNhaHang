@@ -10,7 +10,7 @@ from .realtime import notify_order_changed
 
 TRANSITIONS = {
     'DRAFT': ('QUEUED', 'CANCELLED'),
-    'QUEUED': ('PREPARING', 'CANCELLED'),
+    'QUEUED': ('PREPARING', 'READY', 'CANCELLED'),
     'PREPARING': ('READY',),
     'READY': (), 'CANCELLED': (),
 }
@@ -37,6 +37,8 @@ def queue_drafts(order):
     """Called inside confirmation/send transactions; retries do not overwrite timestamps."""
     now = timezone.now()
     lines = list(order.items.select_for_update().filter(kitchen_status='DRAFT').order_by('pk'))
+    from .inventory_service import validate_order_stock
+    validate_order_stock(lines)
     for line in lines:
         change_item_state(line, OrderItem.KitchenStatus.QUEUED, now=now)
     return len(lines)
@@ -65,9 +67,10 @@ def transition_kitchen_item(order_id, item_id, status, *, actor):
         raise PermissionDenied
     require_actor(actor, 'change_order')
     require_actor(actor, 'change_orderitem')
-    # Starting a line can transition the whole order. Take area/table locks
+    # A kitchen action can transition the whole order. Take area/table locks
     # first, as QR checkout and the order transition service do.
-    if status == OrderItem.KitchenStatus.PREPARING:
+    updates_order = status in (OrderItem.KitchenStatus.PREPARING, OrderItem.KitchenStatus.READY)
+    if updates_order:
         from .booking_service import lock_areas
         from .models import RestaurantTable
 
@@ -78,23 +81,26 @@ def transition_kitchen_item(order_id, item_id, status, *, actor):
     order = Order.objects.select_for_update().get(pk=order_id)
     from .rbac import require_order_scope
     require_order_scope(order, actor)
-    if status == OrderItem.KitchenStatus.PREPARING and order.table_id != snapshot.table_id:
+    if updates_order and order.table_id != snapshot.table_id:
         raise ValidationError('Đơn vừa đổi bàn. Vui lòng tải lại trước khi chế biến.')
-    if order.status not in ACTIVE_ORDER_STATUSES:
-        raise ValidationError('Đơn đã kết thúc; không thể thao tác bếp.')
     item = OrderItem.objects.select_for_update().filter(pk=item_id, order=order).first()
     if not item:
         raise ValidationError('Món không thuộc đơn hàng này.')
+    if status == OrderItem.KitchenStatus.READY and item.kitchen_status == status:
+        return item
+    if order.status not in ACTIVE_ORDER_STATUSES:
+        raise ValidationError('Đơn đã kết thúc; không thể thao tác bếp.')
     if status in ('QUEUED','PREPARING','READY') and order.status == Order.Status.PENDING:
         raise ValidationError('Cần xác nhận đơn trước khi gửi hoặc chế biến món.')
     now=timezone.now()
+    if status == OrderItem.KitchenStatus.QUEUED:
+        from .inventory_service import validate_order_stock
+        validate_order_stock([item])
     if status==OrderItem.KitchenStatus.READY:
-        if item.kitchen_status!=OrderItem.KitchenStatus.PREPARING:
-            raise ValidationError('Chỉ món đang chế biến mới được làm xong.')
         from .inventory_service import consume_order_item
         consume_order_item(item,actor,now=now)
     change_item_state(item, status, now=now)
-    if status == OrderItem.KitchenStatus.PREPARING and order.status == Order.Status.CONFIRMED:
+    if updates_order and order.status == Order.Status.CONFIRMED:
         from .order_service import transition_order
         transition_order(order.pk, Order.Status.PREPARING, actor=actor)
     if status == OrderItem.KitchenStatus.CANCELLED:
@@ -106,14 +112,12 @@ def transition_kitchen_item(order_id, item_id, status, *, actor):
 @transaction.atomic
 def mark_served(order_id, item_id, *, actor):
     from django.core.exceptions import PermissionDenied
-    from .rbac import get_role
-    from .service_dispatch import current_assignee
+    from .rbac import can_change_kitchen
 
     require_actor(actor, 'change_order')
+    if not can_change_kitchen(actor):
+        raise PermissionDenied('Chỉ quản trị viên được xác nhận đã phục vụ.')
     order = Order.objects.select_for_update().get(pk=order_id)
-    employee = getattr(actor, 'employee', None)
-    if get_role(actor) == 'STAFF' and (not employee or current_assignee(order) != employee):
-        raise PermissionDenied
     item = order.items.select_for_update().filter(pk=item_id, kitchen_status='READY').first()
     if not item or order.status not in (Order.Status.CONFIRMED, Order.Status.PREPARING):
         raise ValidationError('Chỉ xác nhận phục vụ món sẵn sàng trong phiên đang mở.')

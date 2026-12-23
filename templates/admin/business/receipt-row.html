@@ -1,0 +1,6 @@
+﻿<tr{% if line.DELETE.value %} hidden{% endif %}>
+<td data-line-no></td><td>{{ line.non_field_errors }}{{ line.ingredient }}{{ line.ingredient.errors }}</td>
+<td data-unit></td><td>{{ line.quantity }}{{ line.quantity.errors }}</td>
+<td>{{ line.unit_price }}{{ line.unit_price.errors }}<small data-price-note></small></td><td data-line-total></td>
+<td><span hidden>{{ line.DELETE }}</span><button class="view-button" type="button" data-receipt-remove>Xóa dòng</button></td>
+</tr>

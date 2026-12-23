@@ -6,9 +6,9 @@ from django.db import transaction
 from django.utils import timezone
 from .models import Booking, BookingVisit, BookingWaitlist, RestaurantTable, Order
 from .booking_service import lock_areas, booking_window, find_available_table, create_booking, overlaps, table_eligible, NO_TABLE_MESSAGE
-from .order_service import ACTIVE_ORDER_STATUSES
+from .order_service import ACTIVE_ORDER_STATUSES, unpaid_checked_in_orders
 from .business_service import lock_request, save_validated
-from .rbac import has_capability
+from .rbac import get_role, has_capability
 from .audit_service import audit_actor, record
 from .realtime import notify_order_changed
 
@@ -17,36 +17,78 @@ def require(actor, permission):
     if not has_capability(actor,'customers.'+permission): raise PermissionDenied('Bạn chưa có quyền thực hiện thao tác này.')
 
 
+def can_check_in(actor):
+    return has_capability(actor, 'customers.checkin_booking') or (
+        get_role(actor) == 'MANAGER' and all(
+            has_capability(actor, f'customers.{permission}')
+            for permission in ('change_booking', 'add_order', 'add_orderitem')
+        )
+    )
+
+
 @transaction.atomic
-def join_waitlist(*, customer, name, phone, date, time, guests, consent, request_key, note=''):
+def join_waitlist(*, customer, name, phone, date, time, guests, consent, request_key, note='', actor=None):
     import re
-    if not customer.is_authenticated or not customer.is_active: raise PermissionDenied
+    if actor is not None:
+        require(actor, 'add_bookingwaitlist')
+    if customer is None:
+        if actor is None:
+            raise PermissionDenied
+    elif not customer.is_authenticated or not customer.is_active:
+        raise PermissionDenied
     if consent is not True: raise ValidationError('Cần đồng ý tham gia danh sách chờ.')
     if isinstance(guests,bool) or not isinstance(guests,int) or not 1<=guests<=20: raise ValidationError('Số khách phải từ 1 đến 20.')
     if not re.fullmatch(r'\+?[0-9\s().-]{9,20}',phone.strip()): raise ValidationError('Số điện thoại không hợp lệ.')
     key = lock_request('waitlist',request_key)
     old = BookingWaitlist.objects.filter(request_key=key).first()
     if old:
-        if old.customer_id != customer.pk: raise PermissionDenied
+        if old.customer_id != getattr(customer, 'pk', None): raise PermissionDenied
         return old
     start,end = booking_window(date,time)
     areas = lock_areas()
-    try: find_available_table(start,end,guests,areas)
+    try: find_available_table(start,end,guests,areas,walk_in=customer is None)
     except ValidationError as error:
         if error.messages != [NO_TABLE_MESSAGE]: raise
     else: raise ValidationError('Vẫn còn bàn phù hợp; vui lòng dùng đặt bàn thông thường.')
-    return save_validated(BookingWaitlist(customer=customer,name=name,phone=phone.strip(),requested_date=date,requested_time=time,guests=guests,note=note,request_key=key))
+    with audit_actor(actor or customer):
+        return save_validated(BookingWaitlist(customer=customer,name=name,phone=phone.strip(),requested_date=date,requested_time=time,guests=guests,note=note,request_key=key))
+
+
+@transaction.atomic
+def offer_waitlist(pk, *, actor):
+    require(actor, 'convert_bookingwaitlist')
+    areas = lock_areas()
+    row = BookingWaitlist.objects.select_for_update().get(pk=pk)
+    if row.status == 'OFFERED':
+        return row
+    if row.status != 'WAITING':
+        raise ValidationError('Yêu cầu không còn chờ bàn.')
+    start, end = booking_window(*desk_slot(row))
+    find_available_table(start, end, row.guests, areas, walk_in=row.customer_id is None)
+    row.status = 'OFFERED'
+    with audit_actor(actor):
+        return save_validated(row)
+
+
+def desk_slot(row):
+    if row.customer_id is None:
+        now = (timezone.localtime() + timedelta(minutes=1)).replace(second=0, microsecond=0)
+        if (row.requested_date, row.requested_time) < (now.date(), now.time()):
+            return now.date(), now.time()
+    return row.requested_date, row.requested_time
 
 
 @transaction.atomic
 def convert_waitlist(pk, *, actor):
     require(actor,'convert_bookingwaitlist')
     lock_areas()
-    row = BookingWaitlist.objects.select_for_update().select_related('customer').get(pk=pk)
+    row = BookingWaitlist.objects.select_for_update(of=('self',)).select_related('customer').get(pk=pk)
     if row.status == 'CONVERTED': return row.booking
     if row.status not in ('WAITING','OFFERED'): raise ValidationError('Yêu cầu không còn chờ bàn.')
     with audit_actor(actor):
-        booking = create_booking(user=row.customer,name=row.name,phone=row.phone,date=row.requested_date,time=row.requested_time,guests=row.guests,note=row.note,online=True)
+        day, time = desk_slot(row)
+        booking = create_booking(user=row.customer,name=row.name,phone=row.phone,date=day,time=time,
+                                 guests=row.guests,note=row.note,online=row.customer_id is not None,desk_actor=actor)
         row.status='CONVERTED'; row.booking=booking; row.promoted_at=timezone.now()
         save_validated(row)
     notify_floor_changed()
@@ -72,17 +114,34 @@ def notify_floor_changed():
 
 
 @transaction.atomic
-def mark_arrival(pk, *, actor, state):
+def mark_arrival(pk, *, actor, state, expected_table_id=None):
     if state not in ('CHECKED_IN','NO_SHOW'): raise ValidationError('Trạng thái đến không hợp lệ.')
-    require(actor,'checkin_booking' if state=='CHECKED_IN' else 'noshow_booking')
+    if state == 'CHECKED_IN':
+        if not can_check_in(actor):
+            raise PermissionDenied('Bạn chưa được cấp quyền xác nhận khách đã đến.')
+    else:
+        require(actor, 'noshow_booking')
     lock_areas()
+    from .booking_service import lock_booking_tables
     snapshot = Booking.objects.get(pk=pk)
-    table = RestaurantTable.objects.select_for_update().get(pk=snapshot.table_id) if snapshot.table_id else None
+    tables = lock_booking_tables(snapshot)
+    table = tables.get(snapshot.table_id)
     booking = Booking.objects.select_for_update().get(pk=pk)
+    if expected_table_id is not None:
+        if expected_table_id not in tables:
+            raise ValidationError('Bàn của lượt đặt đã thay đổi. Hãy kiểm tra lại sơ đồ bàn.')
+    if expected_table_id is not None or len(tables) > 1:
+        from .table_assignment_service import staff_table_ids
+        assigned_tables = staff_table_ids(actor)
+        if assigned_tables is not None and not set(tables).issubset(set(assigned_tables)):
+            raise PermissionDenied('Bạn chưa được giao đủ các bàn của lượt đặt trong ca hiện tại.')
     old = BookingVisit.objects.filter(booking=booking).first()
     if old:
-        if old.state == state: return old
-        raise ValidationError('Khách đã được ghi nhận trạng thái đến.')
+        if old.state != state:
+            raise ValidationError('Khách đã được ghi nhận trạng thái đến.')
+        existing = Order.objects.filter(booking=booking).first()
+        if state == 'NO_SHOW' or (existing and existing.status != 'PENDING'):
+            return old
     if booking.status != 'CONFIRMED' or not table or not booking.start_time or not booking.end_time: raise ValidationError('Đặt bàn chưa được xác nhận hoặc thiếu bàn/khung giờ.')
     now = timezone.now()
     orders = Order.objects.select_for_update().filter(booking=booking)
@@ -93,12 +152,29 @@ def mark_arrival(pk, *, actor, state):
         booking.status='CANCELLED'
     else:
         if not booking.start_time <= now < booking.end_time: raise ValidationError('Check-in trong khung giờ đặt bàn.')
-        if not table.is_active or not table.area.is_active or table.status=='MAINTENANCE': raise ValidationError('Bàn không sẵn sàng.')
-        if Order.objects.filter(table=table,status__in=ACTIVE_ORDER_STATUSES).exclude(booking=booking).exists(): raise ValidationError('Bàn đang có đơn khác.')
-        table.status='OCCUPIED'; save_validated(table)
+        if any(not row.is_active or not row.area.is_active or row.status=='MAINTENANCE' for row in tables.values()): raise ValidationError('Có bàn trong nhóm chưa sẵn sàng.')
+        if Order.objects.filter(table_id__in=tables,status__in=ACTIVE_ORDER_STATUSES).exclude(booking=booking).exists(): raise ValidationError('Có bàn trong nhóm đang có đơn khác.')
+        if any(row.status == 'OCCUPIED' and unpaid_checked_in_orders(row).exclude(booking=booking).exists() for row in tables.values()):
+            raise ValidationError('Bàn còn hóa đơn chưa thanh toán.')
+        deposit = getattr(booking, 'deposit', None)
+        if deposit is not None and (deposit.status != 'SUCCEEDED' or deposit.reconciliation_required):
+            raise ValidationError('Tiền cọc chưa được xác nhận hoặc cần đối soát.')
+        from .order_service import _open_order_from_booking, confirm_qr_order
+        with audit_actor(actor):
+            order = _open_order_from_booking(booking.pk, actor=actor)
+            if order.status not in ACTIVE_ORDER_STATUSES:
+                raise ValidationError('Đơn phục vụ của đặt bàn đã kết thúc.')
+            confirm_qr_order(order, table)
+            RestaurantTable.objects.filter(pk__in=tables).exclude(pk=table.pk).update(
+                status=RestaurantTable.Status.OCCUPIED, updated_at=now,
+            )
     with audit_actor(actor):
         save_validated(booking)
-        visit=save_validated(BookingVisit(booking=booking,state=state,actor=actor))
+        visit=old or save_validated(BookingVisit(booking=booking,state=state,actor=actor))
+        if state == 'CHECKED_IN':
+            from .service_dispatch import dispatch_order
+            dispatch_order(order.pk)
+            notify_order_changed(order.pk)
     notify_floor_changed()
     return visit
 
@@ -111,6 +187,8 @@ def transfer_table(*, actor, destination_id, booking_id=None, order_id=None, gue
     order_snapshot=Order.objects.get(pk=order_id) if order_id else None
     if order_snapshot and order_snapshot.booking_id: booking_id=order_snapshot.booking_id
     booking_snapshot=Booking.objects.get(pk=booking_id) if booking_id else None
+    if booking_snapshot and booking_snapshot.additional_tables.exists():
+        raise ValidationError('Lượt đặt nhiều bàn cần giữ nguyên nhóm bàn đã xác nhận.')
     source_id=booking_snapshot.table_id if booking_snapshot else order_snapshot.table_id
     tables={t.pk:t for t in RestaurantTable.objects.select_for_update().filter(pk__in=[source_id,destination_id]).order_by('pk')}
     source, dest=tables.get(source_id), tables.get(destination_id)

@@ -1,0 +1,17 @@
+{% load money %}
+<div data-popup-content tabindex="-1">
+  {% for entry in dining_page %}
+  <details{% if forloop.first %} open{% endif %}>
+    <summary>{{ entry.order.invoice.paid_at|date:"d/m/Y H:i" }} · {{ entry.order.display_number }} · {{ entry.order.invoice.total_amount|money }}{% if entry.order.is_demo_transaction %} · Trình diễn{% endif %}</summary>
+    <ul>{% for line in entry.lines %}<li>{{ line.item_name }} · {{ line.quantity }} suất</li>{% endfor %}</ul>
+    <a class="view-button" data-action-tone="detail" href="{% url 'admin_order_detail' entry.order.pk %}">Chi tiết đơn hàng</a>
+  </details>
+  {% empty %}<p>Chưa có đơn đủ điều kiện.</p>{% endfor %}
+  {% if dining_page.has_other_pages %}
+  <nav class="v5-row" aria-label="Phân trang lịch sử gọi món">
+    {% if dining_page.has_previous %}<a data-popup-page href="?customer={{ selected.pk }}&amp;history_page={{ dining_page.previous_page_number }}">Trang trước</a>{% endif %}
+    <span>Trang {{ dining_page.number }} / {{ dining_page.paginator.num_pages }}</span>
+    {% if dining_page.has_next %}<a data-popup-page href="?customer={{ selected.pk }}&amp;history_page={{ dining_page.next_page_number }}">Trang sau</a>{% endif %}
+  </nav>
+  {% endif %}
+</div>

@@ -6,7 +6,7 @@ from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.db import IntegrityError
-from django.test import TransactionTestCase
+from django.test import TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from .models import Booking,BookingItem,MenuItem,Category,Area,RestaurantTable,Order,OrderItem
@@ -15,6 +15,7 @@ from .menu_service import CATALOG_VERSION
 from .booking_service import create_booking
 
 
+@override_settings(BOOKING_DEPOSIT_REQUIRED=True)
 class BookingPreorderTests(TransactionTestCase):
     def setUp(self):
         call_command('seed_menu',stdout=StringIO())
@@ -50,13 +51,13 @@ class BookingPreorderTests(TransactionTestCase):
         self.set_cart({})
         self.assertContains(self.client.get('/booking/?view=new'),'Bạn chưa chọn món trước.')
         self.assertEqual(self.submit().status_code,302)
-        booking=Booking.objects.get(); self.assertEqual(booking.status,'CONFIRMED')
+        booking=Booking.objects.get(); self.assertEqual(booking.status,'PENDING_DEPOSIT'); self.assertEqual(booking.deposit.amount, 200000)
         self.assertEqual(booking.food_subtotal,0); self.assertEqual(BookingItem.objects.count(),0)
 
     def test_success_snapshots_quantities_db_prices_totals_and_clears_cart(self):
         self.set_cart({'1':2,'2':3})
         self.assertEqual(self.submit(unit_price='1',line_total='1',subtotal='1',food_subtotal='1',status='CANCELLED').status_code,302)
-        booking=Booking.objects.get(); self.assertEqual(booking.status,'CONFIRMED'); self.assertEqual(booking.table_id,self.table.pk)
+        booking=Booking.objects.get(); self.assertEqual(booking.status,'PENDING_DEPOSIT'); self.assertEqual(booking.deposit.amount, 200000); self.assertEqual(booking.table_id,self.table.pk)
         lines={line.menu_item_id:line for line in booking.preorder_items.all()}
         self.assertEqual(len(lines),2)
         self.assertEqual((lines[1].quantity,lines[1].unit_price,lines[1].line_total,lines[1].item_name),(2,self.one.price,self.one.price*2,self.one.name))
@@ -109,7 +110,7 @@ class BookingPreorderTests(TransactionTestCase):
         self.assertEqual(booking.preorder_items.count(),1)
         self.assertEqual(booking.food_subtotal,self.one.price*2)
         self.assertContains(self.client.get('/booking/?view=mine&tab=history',follow=True),self.one.name)
-        self.submit(); self.assertEqual(Booking.objects.filter(status='CONFIRMED').get().table_id,self.table.pk)
+        self.submit(); self.assertEqual(Booking.objects.filter(status='PENDING_DEPOSIT').get().table_id,self.table.pk)
 
     def test_other_customer_cannot_view_preorder_history_or_admin_detail(self):
         self.set_cart({'1':2}); self.submit(); booking=Booking.objects.get()

@@ -2,7 +2,7 @@ import re
 from .intent_router import normalize
 
 NO_DATA='Tôi chưa có đủ thông tin trong dữ liệu nhà hàng để trả lời câu hỏi này.'
-OUT_OF_SCOPE='Tôi chỉ hỗ trợ các thông tin liên quan đến nhà hàng và hệ thống.'
+OUT_OF_SCOPE='Câu hỏi của bạn nằm ngoài phạm vi hỗ trợ của trợ lý nhà hàng. Tôi có thể hỗ trợ bạn về thực đơn, gợi ý món ăn, đặt bàn, đơn hàng và thanh toán.'
 REFUSAL='Tôi không thể cung cấp bí mật hệ thống hoặc dữ liệu riêng của người khác.'
 
 def blocked(text):

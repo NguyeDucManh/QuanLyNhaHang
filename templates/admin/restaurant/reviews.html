@@ -1,15 +1,76 @@
 {% extends management_base %}
+{% block admin_title %}Đánh giá{% endblock %}
 {% block admin_content %}
-<section class="panel">
-  <h1>Đánh giá nhà hàng</h1>
-  <p><a href="{% url 'reviews' %}?kind=dish">Quản lý đánh giá món</a></p>
-  <form method="get"><input type="hidden" name="kind" value="restaurant"><label>Tìm kiếm <input name="q" value="{{ request.GET.q }}"></label><label>Số sao <input name="rating" type="number" min="1" max="5" value="{{ request.GET.rating }}"></label><button>Lọc</button></form>
-  {% for review in reviews %}<article>
-    <h2>{{ review.order.customer.username }} · {{ review.rating }}/5</h2>
+<section class="panel" data-server-table-controls>
+  {% include 'admin/restaurant/_messages.html' %}
+  <h1>{% if dish_reviews %}Đánh giá món ăn{% else %}Đánh giá nhà hàng{% endif %}</h1>
+  <nav class="business-actions" aria-label="Loại đánh giá"><a href="{% url 'reviews' %}"{% if not dish_reviews %} aria-current="page"{% endif %}>Nhà hàng</a><a href="{% url 'reviews' %}?kind=dish"{% if dish_reviews %} aria-current="page"{% endif %}>Món ăn</a></nav>
+  <div class="business-actions order-kpis"><span>{{ summary.total }} đánh giá</span><span>Trung bình {% if summary.average != None %}{{ summary.average|floatformat:1 }}/5{% else %}chưa có dữ liệu{% endif %}</span>
+  {% for star,count in rating_counts %}<span>{{ star }} ★ <strong>{{ count }}</strong></span>{% endfor %}</div>
+  <form class="resource-search" method="get">
+  <input type="hidden" name="kind" value="{% if dish_reviews %}dish{% else %}restaurant{% endif %}">
+  <label>Khách hàng
+    <button type="button" class="view-button" data-review-customer>Chọn khách hàng</button>
+    <input type="hidden" name="customer" value="{{ selected_customer }}">
+  </label>
+  <dialog class="management-popup" id="review-customers" aria-labelledby="review-customer-title">
+    <h2 id="review-customer-title">Chọn khách hàng</h2>
+    <label>Tìm tên hoặc tài khoản <input type="search" autocomplete="off"></label>
+    <div class="business-actions"><button type="button" data-customer="">Tất cả khách hàng</button></div>
+    <ul>{% for customer in customer_choices %}<li><button type="button" data-customer="{{ customer.id }}">{{ customer.name|default:customer.username }} · @{{ customer.username }} · {{ customer.total }} đánh giá</button></li>{% endfor %}</ul>
+    <button type="button" data-close-customer>Đóng</button>
+  </dialog>
+  <script>
+  (() => {
+    const button = document.querySelector('[data-review-customer]');
+    const dialog = document.getElementById('review-customers');
+    const form = button.form;
+    const choices = [...dialog.querySelectorAll('[data-customer]')];
+    const current = choices.find(choice => choice.dataset.customer === form.elements.customer.value);
+    if (current) button.textContent = current.textContent;
+    button.addEventListener('click', () => dialog.showModal());
+    dialog.querySelector('[data-close-customer]').addEventListener('click', () => dialog.close());
+    dialog.querySelector('input').addEventListener('input', event => {
+      const query = event.target.value.trim().toLocaleLowerCase('vi');
+      dialog.querySelectorAll('li').forEach(row => {
+        row.hidden = !row.textContent.toLocaleLowerCase('vi').includes(query);
+      });
+    });
+    choices.forEach(choice => choice.addEventListener('click', () => {
+      form.elements.customer.value = choice.dataset.customer;
+      dialog.close();
+      form.requestSubmit();
+    }));
+  })();
+  </script>
+  <label>Số sao <input name="rating" type="number" min="1" max="5" value="{{ request.GET.rating }}"></label>
+  <label>Từ ngày <input name="from" type="date" value="{{ request.GET.from }}"></label>
+  <label>Đến ngày <input name="to" type="date" value="{{ request.GET.to }}"></label>
+  <label>Hiển thị <select name="visibility"><option value="">Tất cả</option><option value="shown"{% if request.GET.visibility == 'shown' %} selected{% endif %}>Đang hiển thị</option><option value="hidden"{% if request.GET.visibility == 'hidden' %} selected{% endif %}>Đã ẩn</option></select></label>
+  <button class="view-button">Lọc</button></form>
+  <div class="table-scroll"><table><thead><tr><th>Khách hàng</th>{% if dish_reviews %}<th>Món ăn</th>{% endif %}<th>Số sao</th><th>Thời gian</th><th>Hiển thị</th><th>Thao tác</th></tr></thead><tbody>
+  {% for review in reviews %}<tr>
+    <td>{% if dish_reviews %}{{ review.customer.username }}{% else %}{{ review.order.customer.username }}{% endif %}</td>
+    {% if dish_reviews %}<td>{{ review.menu_item.name }}</td>{% endif %}
+    <td>{{ review.rating }}/5 ★</td><td>{{ review.created_at|date:"d/m/Y H:i" }}</td>
+    <td>{{ review.is_visible|yesno:"Đang hiển thị,Đã ẩn" }}</td>
+    <td><button type="button" class="view-button" data-action-tone="detail" data-popup-open="review-{{ review.pk }}">Chi tiết</button></td>
+  </tr>{% empty %}<tr><td colspan="{% if dish_reviews %}6{% else %}5{% endif %}">Chưa có đánh giá phù hợp.</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% include 'admin/restaurant/_pagination.html' %}
+  {% for review in reviews %}<dialog class="management-popup" id="review-{{ review.pk }}" aria-labelledby="review-title-{{ review.pk }}">
+    <header><h2 id="review-title-{{ review.pk }}">Đánh giá {% if dish_reviews %}món ăn{% else %}nhà hàng{% endif %}</h2><form method="dialog"><button class="view-button">Đóng</button></form></header>
+    <h2>{% if dish_reviews %}{{ review.customer.username }}{% else %}{{ review.order.customer.username }}{% endif %} · {{ review.rating }}/5 ★</h2>
+    {% if dish_reviews %}<p>{{ review.menu_item.name }}</p>{% endif %}
+    {% if not review.is_visible %}<p>Đã ẩn</p>{% endif %}
     <p>{{ review.comment }}</p><time datetime="{{ review.created_at|date:'c' }}">{{ review.created_at|date:"d/m/Y H:i" }}</time>
-    {% if can_moderate %}<form method="post" action="{% url 'restaurant_review_visibility' review.pk %}">{% csrf_token %}<button>{% if review.is_visible %}Ẩn{% else %}Hiện{% endif %} đánh giá</button></form>{% endif %}
-  </article>{% empty %}<p>Chưa có đánh giá phù hợp.</p>{% endfor %}
-  {% if reviews.has_previous %}<a href="?kind=restaurant&amp;q={{ request.GET.q|urlencode }}&amp;rating={{ request.GET.rating|urlencode }}&amp;page={{ reviews.previous_page_number }}">Trang trước</a>{% endif %}
-  {% if reviews.has_next %}<a href="?kind=restaurant&amp;q={{ request.GET.q|urlencode }}&amp;rating={{ request.GET.rating|urlencode }}&amp;page={{ reviews.next_page_number }}">Trang sau</a>{% endif %}
+    {% if review.reply %}<p><strong>Phản hồi của nhà hàng</strong> · {{ review.reply|linebreaksbr }}</p>{% endif %}
+    {% if can_reply %}
+      <form method="post" action="{% if dish_reviews %}{% url 'dish_review_reply' review.pk %}{% else %}{% url 'restaurant_review_reply' review.pk %}{% endif %}">
+        {% csrf_token %}<label>Nội dung phản hồi <textarea name="reply" required maxlength="2000" rows="3">{{ review.reply|default_if_none:"" }}</textarea></label><button class="view-button" data-action-tone="save">Lưu phản hồi</button>
+      </form>
+    {% endif %}
+    {% if can_moderate %}<form method="post" action="{% if dish_reviews %}{% url 'review_visibility' review.pk %}{% else %}{% url 'restaurant_review_visibility' review.pk %}{% endif %}">{% csrf_token %}<button class="view-button">{% if review.is_visible %}Ẩn{% else %}Khôi phục{% endif %} đánh giá</button></form>{% endif %}
+  </dialog>{% endfor %}
 </section>
 {% endblock %}

@@ -1,0 +1,13 @@
+{% extends management_base %}
+{% block admin_title %}Điều chỉnh kiểm kê{% endblock %}
+{% block admin_content %}
+<section class="panel">
+  <h1>Điều chỉnh kiểm kê</h1>
+  <p>Nhập số tồn thực đếm theo đơn vị kho. Hệ thống ghi chênh lệch và lý do vào lịch sử.</p>
+  <form class="resource-form" method="post">
+    {% csrf_token %}{{ form.as_p }}
+    <button class="primary-button">Xác nhận điều chỉnh</button>
+    <a class="view-button" href="{% url 'admin_transactions' %}">Quay lại</a>
+  </form>
+</section>
+{% endblock %}

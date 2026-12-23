@@ -95,7 +95,7 @@
   let interval = setInterval(() => refresh(), 5000);
   let socket, timer, stopped = false;
   function connect() {
-    socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/management/kitchen/');
+    socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + (document.body.dataset.workspacePrefix || '') + '/ws/management/orders/');
     socket.addEventListener('open', () => { void refresh(); });
     socket.addEventListener('message', () => {
       if (busy) refreshPending = true;

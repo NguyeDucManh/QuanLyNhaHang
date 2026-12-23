@@ -9,7 +9,7 @@
   if(form) {
     const log=document.getElementById('ai-messages'),input=document.getElementById('ai-message');
     const message=(role,text)=>{const p=document.createElement('p');p.textContent=role+': '+text;log.append(p);p.scrollIntoView({block:'nearest'});};
-    form.addEventListener('submit',async e=>{e.preventDefault();const button=form.querySelector('button'),question=input.value;button.disabled=true;message('Bạn',question);input.value='';try{const result=await post(form.action,{message:question});message('AI',result.answer);if(result.sources?.length){const p=document.createElement('small');p.textContent='Nguồn: '+result.sources.map(s=>s.title||s.source_type+' #'+s.source_id).join(', ');log.append(p);}}catch(error){message('AI',error.message);}finally{button.disabled=false;input.focus();}});
+    form.addEventListener('submit',async e=>{e.preventDefault();const button=form.querySelector('button'),question=input.value;button.disabled=true;message('Bạn',question);input.value='';try{const result=await post(form.action,{message:question});message('Trợ lý nhà hàng',result.answer);if(result.sources?.length){const p=document.createElement('small');p.textContent='Nguồn: '+result.sources.map(s=>s.title||s.source_type+' #'+s.source_id).join(', ');log.append(p);}}catch(error){message('Trợ lý nhà hàng',error.message);}finally{button.disabled=false;input.focus();}});
   }
   let stream=null,upload=null;
   const video=document.getElementById('face-video'),progress=document.getElementById('face-progress');

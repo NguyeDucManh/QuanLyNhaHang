@@ -5,6 +5,7 @@ from django.db import transaction
 from django.db.models import Sum, Q
 from .models import Invoice, Order, MembershipPolicy, MembershipDiscount, InvoiceRefund
 from .membership_models import default_tiers
+from .settled_sales import eligible_invoices
 from .rbac import get_role, has_capability
 
 
@@ -39,25 +40,6 @@ def policy():
     return (row.tiers, str(row.revision)) if row else (default_tiers(), 'builtin-v2')
 
 
-def eligible_invoices():
-    from django.db.models import OuterRef,Subquery,Value,DecimalField,Case,When,F
-    from django.db.models.functions import Coalesce
-    from .models import Payment
-    money=DecimalField(max_digits=24,decimal_places=2)
-    zero=Value(Decimal(0),output_field=money)
-    receipts=Payment.objects.filter(invoice_id=OuterRef('pk'),status='SUCCEEDED').values('invoice_id').annotate(total=Sum('amount')).values('total')
-    refunded=zero
-    if readable():
-        query=InvoiceRefund.objects.filter(invoice_id=OuterRef('pk')).values('invoice_id').annotate(total=Sum('amount')).values('total')
-        refunded=Coalesce(Subquery(query,output_field=money),zero)
-    invoices=Invoice.objects.filter(status='PAID',order__status='COMPLETED',order__customer_id__isnull=False).annotate(
-        received_total=Coalesce(Subquery(receipts,output_field=money),zero),refunded_total=refunded,
-        applied_total=Case(When(booking_deposit__status='SUCCEEDED',booking_deposit__reconciliation_required=False,
-                               then=F('deposit_applied_amount')),default=zero,output_field=money))
-    return invoices.filter(total_amount__lte=F('received_total')+F('applied_total')).filter(
-        Q(received_total__gt=0) | Q(applied_total__gt=0))
-
-
 def spend_summaries(customer_ids):
     from django.db.models import F, Count, Max, DecimalField
     from django.db.models.functions import Greatest
@@ -77,13 +59,20 @@ def spend_summaries(customer_ids):
 
 def status(customer_id, *, summary=None, tiers=None):
     summary = summary if summary is not None else spend_summaries([customer_id])[customer_id]
-    tiers = tiers if tiers is not None else policy()[0]
+    tiers = [row for row in (tiers if tiers is not None else policy()[0]) if row.get('active', True)]
     selected = next(row for row in reversed(tiers) if summary['spend'] >= Decimal(row['minimum']))
     next_row = next((row for row in tiers if Decimal(row['minimum']) > summary['spend']), None)
     return {**summary, 'tier': selected['tier'], 'percent': Decimal(selected['percent']),
+        'tier_name': selected.get('name') or tier_name(selected['tier']),
+        'points_multiplier': Decimal(str(selected.get('points_multiplier', '1'))),
         'benefits': selected.get('benefits', ''), 'next_tier': next_row['tier'] if next_row else None,
+        'next_tier_name': (next_row.get('name') or tier_name(next_row['tier'])) if next_row else None,
         'remaining': Decimal(next_row['minimum'])-summary['spend'] if next_row else Decimal(0),
         'progress': min(Decimal(100),max(Decimal(0),(summary['spend']-Decimal(selected['minimum']))/(Decimal(next_row['minimum'])-Decimal(selected['minimum']))*100)) if next_row else Decimal(100)}
+
+
+def tier_name(code):
+    return {'MEMBER': 'Thành viên', 'SILVER': 'Hạng bạc', 'GOLD': 'Hạng vàng', 'VIP': 'Hạng đặc biệt'}.get(code, code)
 
 
 def money_discount(subtotal, rate):

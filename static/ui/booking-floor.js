@@ -17,23 +17,38 @@
   let request;
   let timer;
   let revision = 0;
+  const chosen = new Map();
 
-  function choose(row) {
-    selected.value = row ? row.id : '';
+  function updateSelection() {
+    const rows = Array.from(chosen.values());
+    const capacity = rows.reduce((total, row) => total + row.capacity, 0);
+    const guests = Number(form.elements.guests.value);
+    const codes = rows.map(row => row.code).join(', ');
+    selected.value = Array.from(chosen.keys()).join(',');
     for (const button of groups.querySelectorAll('.floor-table')) {
-      button.setAttribute('aria-pressed', String(button.dataset.id === selected.value));
+      const pressed = chosen.has(Number(button.dataset.id));
+      button.setAttribute('aria-pressed', String(pressed));
+      button.querySelector('[data-slot]').textContent = pressed ? 'Đang chọn' : labels[button.dataset.state];
     }
-    selection.textContent = row ? `Đã chọn bàn ${row.code} · ${row.capacity} ghế` : '';
-    contact.hidden = !row;
-    if (confirm) confirm.disabled = !row;
+    selection.textContent = rows.length
+      ? `${rows.length} bàn: ${codes} · ${capacity} ghế / ${guests} khách${capacity < guests ? ' · Cần chọn thêm bàn' : ''}`
+      : '';
+    contact.hidden = !rows.length;
+    if (confirm) confirm.disabled = !rows.length || guests < 1 || capacity < guests;
+    const deposit = form.querySelector('[data-group-deposit]');
+    if (deposit && floor.dataset.depositBase) {
+      const minimum = Number(floor.dataset.depositPerTable) * rows.length;
+      const amount = floor.dataset.depositPolicy === 'FIXED' ? minimum : Math.max(minimum, Number(floor.dataset.depositBase));
+      deposit.textContent = `Tiền cọc dự kiến: ${amount.toLocaleString('vi-VN')} VND.`;
+    }
     for (const field of ['date', 'time', 'guests', 'table']) {
       const target = document.querySelector(`[data-booking-selection="${field}"]`);
-      const value = field === 'table' ? row?.code : form.elements[field].value;
+      const value = field === 'table' ? codes : form.elements[field].value;
       if (target) target.textContent = value ? (field === 'date' ? value.split('-').reverse().join('/') : value) : 'Chưa chọn';
     }
     if (login) {
       const next = new URL(loginNext, location.origin);
-      for (const field of ['date', 'time', 'guests', 'preferred_area', 'selected_table']) {
+      for (const field of ['date', 'time', 'duration', 'guests', 'preferred_area', 'selected_table']) {
         if (form.elements[field].value) next.searchParams.set(field, form.elements[field].value);
       }
       loginUrl.searchParams.set('next', next.pathname + next.search);
@@ -70,20 +85,25 @@
       const current = button.querySelector('[data-current]');
       current.textContent = !hasSlot ? '' : row.slot === 'available' && !row.selectable ? 'Không đủ ghế' : `Hiện tại: ${labels[row.current]}`;
       current.dataset.state = row.current;
-      button.addEventListener('click', () => choose(row));
+      button.addEventListener('click', () => {
+        if (chosen.has(row.id)) chosen.delete(row.id);
+        else chosen.set(row.id, row);
+        updateSelection();
+      });
       areas.get(row.area).append(card);
     }
   }
 
   function refresh(preserve = false) {
-    const previous = preserve ? selected.value : '';
+    const previous = new Set(preserve ? selected.value.split(',').map(Number) : []);
     clearTimeout(timer);
     request?.abort();
     const current = ++revision;
     groups.replaceChildren();
-    choose(null);
-    const params = new URLSearchParams();
-    for (const field of ['date', 'time', 'guests', 'preferred_area']) params.set(field, form.elements[field].value);
+    chosen.clear();
+    updateSelection();
+    const params = new URLSearchParams({group: '1'});
+    for (const field of ['date', 'time', 'duration', 'guests', 'preferred_area']) params.set(field, form.elements[field].value);
     const hasSlot = ['date', 'time', 'guests'].every(field => params.get(field));
     setStatus('Đang tải sơ đồ bàn…');
     timer = setTimeout(async () => {
@@ -95,15 +115,18 @@
         setStatus(data.message);
         const rows = data.tables || [];
         render(rows, hasSlot);
-        choose(rows.find(row => row.selectable && String(row.id) === previous));
+        for (const row of rows) {
+          if (row.selectable && previous.has(row.id)) chosen.set(row.id, row);
+        }
+        updateSelection();
       } catch (error) {
         if (current === revision && error.name !== 'AbortError') setStatus('Chưa tải được sơ đồ. Hãy đổi giờ hoặc tải lại trang.');
       }
     }, 250);
   }
 
-  for (const field of ['date', 'time', 'guests', 'preferred_area']) {
-    form.elements[field].addEventListener('input', () => refresh());
+  for (const field of ['date', 'time', 'duration', 'guests', 'preferred_area']) {
+    form.elements[field].addEventListener('input', () => refresh(true));
   }
   refresh(true);
 })();

@@ -1,4 +1,4 @@
-﻿{% extends "customer/base.html" %}
+{% extends "customer/base.html" %}
 {% load static money l10n %}
 {% block title %}Tài khoản | Smart Restaurant{% endblock %}
 {% block content %}
@@ -14,14 +14,14 @@
         {% endwith %}
         <p class="account-profile-username">@{{ user.username }}</p>
         {% if member %}
-        <span class="account-tier" data-tier="{{ member.tier }}"><span aria-hidden="true">{% if member.tier == 'VIP' %}✦{% elif member.tier == 'GOLD' %}★{% elif member.tier == 'SILVER' %}◇{% else %}●{% endif %}</span> {{ member.tier }}</span>
+        <span class="account-tier" data-tier="{{ member.tier }}"><span aria-hidden="true">{% if member.tier == 'VIP' %}✦{% elif member.tier == 'GOLD' %}★{% elif member.tier == 'SILVER' %}◇{% else %}●{% endif %}</span> {{ member.tier_name }}</span>
         <dl class="account-profile-stats">
           <div><dt>Chi tiêu tích lũy</dt><dd>{{ member.spend|money }}</dd></div>
           <div><dt>Giảm giá theo hạng</dt><dd>{% if discounts_enabled %}{{ member.percent|floatformat:"-2" }}%{% else %}Tạm ngừng{% endif %}</dd></div>
         </dl>
         {% if member.benefits %}<p class="account-profile-benefits">{{ member.benefits }}</p>{% endif %}
         {% if member.next_tier %}
-          <label for="account-tier-progress">Tiến độ đến {{ member.next_tier }}</label>
+          <label for="account-tier-progress">Tiến độ đến {{ member.next_tier_name }}</label>
           <progress id="account-tier-progress" max="100" value="{{ member.progress|unlocalize }}"></progress>
           <p>Cần thêm {{ member.remaining|money }} chi tiêu đủ điều kiện.</p>
         {% else %}<p>Đã đạt hạng thành viên cao nhất.</p>{% endif %}
@@ -35,7 +35,7 @@
         <a href="{% url 'customer_invoices' %}">Hóa đơn</a>
         {% if member %}<a href="{% url 'loyalty_customer' %}">Hạng thành viên và ưu đãi</a>{% endif %}
         <a href="{% url 'account_password_change' %}">Đổi mật khẩu</a>
-        <form action="{% url 'logout' %}" method="post">{% csrf_token %}<button type="submit">Đăng xuất</button></form>
+        <form action="{% if business_role == 'STAFF' %}{% url 'staff_logout' %}{% elif business_role == 'ADMIN' or business_role == 'MANAGER' %}{% url 'admin_logout' %}{% else %}{% url 'logout' %}{% endif %}" method="post">{% csrf_token %}<button type="submit">Đăng xuất</button></form>
       </nav>
     </div>
     <section class="account-profile-editor" id="account-contact" aria-labelledby="account-contact-title">

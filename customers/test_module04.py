@@ -1,13 +1,13 @@
 """Kitchen lifecycle, serving additions, HTTP protection and real PostgreSQL races."""
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from unittest.mock import patch
 from datetime import timedelta, time
 from django.contrib.auth.models import User, Group, Permission
 from django.core.exceptions import ValidationError, PermissionDenied
 from django.db import connection, connections, transaction, IntegrityError
-from django.test import TestCase, TransactionTestCase, Client
+from django.test import TestCase, TransactionTestCase, Client, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from .models import Order, OrderItem, BookingItem, MenuItem, Ingredient, StockMovement, Invoice, Payment
@@ -23,10 +23,11 @@ class KitchenFixtures(OrderFixtures):
 
     def ready(self,order):
         for item in order.items.exclude(kitchen_status='CANCELLED'):
-            transition_kitchen_item(order.pk,item.pk,'PREPARING',actor=self.staff)
-            transition_kitchen_item(order.pk,item.pk,'READY',actor=self.staff)
+            transition_kitchen_item(order.pk,item.pk,'PREPARING',actor=self.admin)
+            transition_kitchen_item(order.pk,item.pk,'READY',actor=self.admin)
 
 
+@override_settings(MEMBERSHIP_DISCOUNTS_ENABLED=True)
 class Module04ServiceTests(KitchenFixtures,TestCase):
     @classmethod
     def setUpTestData(cls): cls.initialize()
@@ -61,11 +62,11 @@ class Module04ServiceTests(KitchenFixtures,TestCase):
     def test_kitchen_lifecycle_sets_times_and_auto_prepares_order(self):
         order=self.confirmed(); item=order.items.first(); number=order.order_number
         queued=item.queued_at
-        item=transition_kitchen_item(order.pk,item.pk,'PREPARING',actor=self.staff)
+        item=transition_kitchen_item(order.pk,item.pk,'PREPARING',actor=self.admin)
         self.assertGreaterEqual(item.preparing_at,queued)
         order.refresh_from_db(); self.assertEqual(order.status,'PREPARING')
         prepared=item.preparing_at
-        item=transition_kitchen_item(order.pk,item.pk,'READY',actor=self.manager)
+        item=transition_kitchen_item(order.pk,item.pk,'READY',actor=self.admin)
         self.assertGreaterEqual(item.ready_at,prepared); self.assertEqual(item.queued_at,queued)
         order.refresh_from_db(); self.assertEqual(order.order_number,number)
         self.assertEqual(order.items.exclude(pk=item.pk).get().kitchen_status,'QUEUED')
@@ -80,21 +81,26 @@ class Module04ServiceTests(KitchenFixtures,TestCase):
                     inventory_status='LEGACY' if old=='READY' else 'NOT_PROCESSED',inventory_processed_at=None,
                     queued_at=now if old in ('QUEUED','PREPARING','READY') else None,
                     preparing_at=now if old in ('PREPARING','READY') else None,ready_at=now if old=='READY' else None)
-                if new in TRANSITIONS[old]:
-                    result=transition_kitchen_item(order.pk,item.pk,new,actor=self.staff)
+                if new in TRANSITIONS[old] or old == new == 'READY':
+                    result=transition_kitchen_item(order.pk,item.pk,new,actor=self.admin)
                     self.assertEqual(result.kitchen_status,new)
                 else:
-                    with self.subTest(old=old,new=new),self.assertRaises(ValidationError): transition_kitchen_item(order.pk,item.pk,new,actor=self.staff)
+                    with self.subTest(old=old,new=new),self.assertRaises(ValidationError): transition_kitchen_item(order.pk,item.pk,new,actor=self.admin)
 
     def test_serving_additions_stay_draft_use_db_price_update_total(self):
         order=self.confirmed(); old=list(order.items.order_by('pk').values())
         for status in ('CONFIRMED','PREPARING'):
             Order.objects.filter(pk=order.pk).update(status=status)
-            before=Order.objects.get(pk=order.pk).total_amount
+            before=Order.objects.get(pk=order.pk).subtotal
             MenuItem.objects.filter(pk=self.menu.pk).update(price=Decimal('599000.25'),name='Món gọi thêm')
             line=add_order_item(order.pk,actor=self.staff,menu_item_id=self.menu.pk,quantity=2,note='Không cay')
             self.assertEqual((line.source,line.kitchen_status,line.item_name,line.unit_price,line.line_total),('DIRECT','DRAFT','Món gọi thêm',Decimal('599000.25'),Decimal('1198000.50')))
-            order.refresh_from_db(); self.assertEqual(order.total_amount,before+line.line_total); self.assertEqual(order.status,status)
+            order.refresh_from_db()
+            self.assertEqual(order.subtotal, before + line.line_total)
+            discount = (order.subtotal * Decimal('.03')).quantize(Decimal('.01'), rounding=ROUND_HALF_UP)
+            self.assertEqual(order.discount_amount, discount)
+            self.assertEqual(order.total_amount, order.subtotal - discount)
+            self.assertEqual(order.status, status)
         self.assertEqual(list(order.items.filter(pk__in=[row['id'] for row in old]).order_by('pk').values()),old)
 
     def test_send_only_new_drafts_and_retry_never_overwrites_queue_time(self):
@@ -116,7 +122,7 @@ class Module04ServiceTests(KitchenFixtures,TestCase):
     def test_pending_cannot_start_or_send_individual_draft(self):
         order=self.open(); item=order.items.first()
         for status in ('QUEUED','PREPARING','READY'):
-            with self.assertRaises(ValidationError): transition_kitchen_item(order.pk,item.pk,status,actor=self.staff)
+            with self.assertRaises(ValidationError): transition_kitchen_item(order.pk,item.pk,status,actor=self.admin)
 
     def test_serving_draft_update_and_remove_keep_sent_history(self):
         order=self.confirmed(); old=order.items.first()
@@ -145,7 +151,7 @@ class Module04ServiceTests(KitchenFixtures,TestCase):
         transition_kitchen_item(order.pk,item.pk,'CANCELLED',actor=self.staff)
         item.refresh_from_db(); order.refresh_from_db()
         self.assertEqual((item.kitchen_status,item.unit_price,item.line_total,item.queued_at),('CANCELLED',price,amount,queued))
-        self.assertEqual((order.subtotal,order.total_amount),(self.second.price,self.second.price))
+        self.assertEqual((order.subtotal,order.total_amount),(self.second.price,Decimal('280330')))
         self.assertEqual(list(booking.preorder_items.values()),original)
 
     def test_cancel_draft_preserves_row_and_cooking_cannot_cancel(self):
@@ -154,9 +160,9 @@ class Module04ServiceTests(KitchenFixtures,TestCase):
         self.assertTrue(OrderItem.objects.filter(pk=first.pk).exists())
         transition_order(order.pk,'CONFIRMED',actor=self.staff)
         item=order.items.exclude(pk=first.pk).get()
-        transition_kitchen_item(order.pk,item.pk,'PREPARING',actor=self.staff)
+        transition_kitchen_item(order.pk,item.pk,'PREPARING',actor=self.admin)
         with self.assertRaises(ValidationError): transition_kitchen_item(order.pk,item.pk,'CANCELLED',actor=self.admin)
-        transition_kitchen_item(order.pk,item.pk,'READY',actor=self.staff)
+        transition_kitchen_item(order.pk,item.pk,'READY',actor=self.admin)
         with self.assertRaises(ValidationError): transition_kitchen_item(order.pk,item.pk,'CANCELLED',actor=self.admin)
 
     def test_completion_blocks_draft_queued_preparing_empty_all_cancelled(self):
@@ -192,10 +198,10 @@ class Module04ServiceTests(KitchenFixtures,TestCase):
 
     def test_whole_cancel_with_cooking_or_ready_rejected_atomically(self):
         order=self.confirmed(); item=order.items.first()
-        transition_kitchen_item(order.pk,item.pk,'PREPARING',actor=self.staff)
+        transition_kitchen_item(order.pk,item.pk,'PREPARING',actor=self.admin)
         # Even a stale/corrupt CONFIRMED parent cannot bypass the per-item guard.
         for status in ('PREPARING','READY'):
-            if status=='READY': transition_kitchen_item(order.pk,item.pk,status,actor=self.staff)
+            if status=='READY': transition_kitchen_item(order.pk,item.pk,status,actor=self.admin)
             Order.objects.filter(pk=order.pk).update(status='CONFIRMED')
             original=list(order.items.order_by('pk').values())
             with self.assertRaises(ValidationError): transition_order(order.pk,'CANCELLED',actor=self.admin)
@@ -219,25 +225,28 @@ class Module04HTTPTests(KitchenFixtures,TestCase):
 
     def test_queue_rbac_shared_shell_and_no_prices(self):
         order=self.confirmed()
-        for actor in (self.staff,self.manager,self.admin):
+        for actor in (self.admin,):
             self.client.force_login(actor); response=self.client.get('/management/kitchen/')
             self.assertEqual(response.status_code,200); self.assertEqual(response.context['admin_page'],'kitchen')
-            self.assertContains(response,order.order_number); self.assertContains(response,'Bắt đầu')
+            self.assertContains(response,order.order_number); self.assertContains(response,'Xác nhận đã làm món')
+            self.assertNotContains(response,'Bắt đầu làm')
             self.assertContains(response,'server-content'); self.assertNotContains(response,'349.000,50')
             self.assertTrue(response.context['rbac_access']['view_kitchen'])
-        self.client.force_login(self.customer)
-        self.assertEqual(self.client.get('/management/kitchen/').status_code,403)
+        for actor in (self.customer, self.staff, self.manager):
+            self.client.force_login(actor)
+            self.assertEqual(self.client.get('/management/kitchen/').status_code,403)
 
     def test_queue_oldest_send_first_filter_pagination_excludes_draft_ready_cancelled(self):
         order=self.confirmed(); items=list(order.items.order_by('pk'))
         first=timezone.now()-timedelta(minutes=5)
         OrderItem.objects.filter(pk=items[1].pk).update(queued_at=first)
-        self.client.force_login(self.staff)
+        self.client.force_login(self.admin)
         response=self.client.get('/management/kitchen/')
         self.assertEqual([i.pk for i in response.context['pagination']],[items[1].pk,items[0].pk])
-        transition_kitchen_item(order.pk,items[1].pk,'PREPARING',actor=self.staff)
-        self.assertEqual(len(self.client.get('/management/kitchen/',{'status':'PREPARING'}).context['pagination']),1)
-        transition_kitchen_item(order.pk,items[1].pk,'READY',actor=self.staff)
+        transition_kitchen_item(order.pk,items[1].pk,'PREPARING',actor=self.admin)
+        response = self.client.get('/management/kitchen/', {'status': 'PREPARING'})
+        self.assertEqual([item.pk for item in response.context['kitchen_columns'][0]['items']], [items[1].pk, items[0].pk])
+        transition_kitchen_item(order.pk,items[1].pk,'READY',actor=self.admin)
         transition_kitchen_item(order.pk,items[0].pk,'CANCELLED',actor=self.staff)
         draft=add_order_item(order.pk,actor=self.staff,menu_item_id=self.menu.pk,quantity=1)
         self.assertEqual(len(self.client.get('/management/kitchen/').context['pagination']),0)
@@ -247,14 +256,16 @@ class Module04HTTPTests(KitchenFixtures,TestCase):
         self.assertEqual(len(response.context['pagination']),30); self.assertEqual(response.context['pagination'].paginator.count,32)
 
     def test_full_staff_http_soup_then_call_more_send_ready_complete(self):
-        order=self.confirmed(); self.client.force_login(self.staff)
+        order=self.confirmed(); self.client.force_login(self.admin)
         original_number=order.order_number
         for item in order.items.all():
-            for status in ('PREPARING','READY'):
-                response=self.client.post(reverse('admin_kitchen_item_status',args=[order.pk,item.pk]),{'status':status,'return_to':'kitchen','queued_at':'1999-01-01','preparing_at':'1999-01-01','ready_at':'1999-01-01'})
-                self.assertRedirects(response,'/management/kitchen/')
+            response=self.client.post(reverse('admin_kitchen_item_status',args=[order.pk,item.pk]),{'status':'READY','return_to':'kitchen','queued_at':'1999-01-01','preparing_at':'1999-01-01','ready_at':'1999-01-01'})
+            self.assertRedirects(response,'/management/kitchen/')
+            item.refresh_from_db()
+            self.assertIsNone(item.preparing_at)
         order.refresh_from_db(); self.assertEqual(order.status,'PREPARING')
         old=list(order.items.values())
+        self.client.force_login(self.staff)
         self.client.post(reverse('admin_order_item_add',args=[order.pk]),{'menu_item':self.menu.pk,'quantity':1,'note':'Gọi thêm','unit_price':1,'line_total':1,'source':'PREORDER','kitchen_status':'READY','total_amount':1,'discount_amount':1})
         new=order.items.get(source='DIRECT')
         self.assertEqual((new.kitchen_status,new.unit_price,new.source),('DRAFT',self.menu.price,'DIRECT'))
@@ -263,15 +274,16 @@ class Module04HTTPTests(KitchenFixtures,TestCase):
         self.assertContains(response,'Gửi món mới vào bếp'); self.assertContains(response,'Thêm món</button>')
         self.assertNotContains(response,'name="status" value="COMPLETED"')
         self.client.post(reverse('admin_order_send_kitchen',args=[order.pk]))
-        for status in ('PREPARING','READY'):
-            self.client.post(reverse('admin_kitchen_item_status',args=[order.pk,new.pk]),{'status':status})
+        self.client.force_login(self.admin)
+        self.client.post(reverse('admin_kitchen_item_status',args=[order.pk,new.pk]),{'status':'READY'})
+        self.client.force_login(self.staff)
         self.client.post(reverse('admin_order_status',args=[order.pk]),{'status':'COMPLETED'})
         order.refresh_from_db(); self.assertEqual((order.status,order.order_number),('COMPLETED',original_number))
 
     def test_get_and_csrf_block_all_new_mutations(self):
         order=self.confirmed(); item=order.items.first()
         urls=[reverse('admin_order_send_kitchen',args=[order.pk]),reverse('admin_kitchen_item_status',args=[order.pk,item.pk])]
-        self.client.force_login(self.staff); protected=Client(enforce_csrf_checks=True); protected.force_login(self.staff)
+        self.client.force_login(self.staff); protected=Client(enforce_csrf_checks=True); protected.force_login(self.admin)
         for url in urls:
             self.assertEqual(self.client.get(url).status_code,405); self.assertEqual(protected.post(url,{'status':'PREPARING'}).status_code,403)
         protected.get('/management/kitchen/'); token=protected.cookies['csrftoken'].value
@@ -291,10 +303,11 @@ class Module04HTTPTests(KitchenFixtures,TestCase):
         order=self.confirmed(); other=self.open(self.reserve(time=time(20)))
         self.client.force_login(self.staff)
         self.assertEqual(self.client.post(reverse('admin_kitchen_item_status',args=[other.pk,order.items.first().pk]),{'status':'PREPARING'}).status_code,404)
-        self.client.post(reverse('admin_kitchen_item_status',args=[order.pk,order.items.first().pk]),{'status':'READY'})
+        self.client.post(reverse('admin_kitchen_item_status',args=[order.pk,order.items.first().pk]),{'status':'UNKNOWN'})
         self.assertEqual(order.items.filter(kitchen_status='QUEUED').count(),2)
 
 
+@override_settings(MEMBERSHIP_DISCOUNTS_ENABLED=True)
 class Module04ConcurrencyTests(KitchenFixtures,TransactionTestCase):
     def setUp(self): self.initialize()
 
@@ -311,22 +324,24 @@ class Module04ConcurrencyTests(KitchenFixtures,TransactionTestCase):
 
     def test_two_starts_only_one_transition_timestamp_stable(self):
         self.assertEqual(connection.vendor,'postgresql'); order=self.confirmed(); item=order.items.first(); queued=item.queued_at
-        results=self.race([lambda actor:transition_kitchen_item(order.pk,item.pk,'PREPARING',actor=actor).preparing_at]*2)
+        results=self.race([lambda actor:transition_kitchen_item(order.pk,item.pk,'PREPARING',actor=self.admin).preparing_at]*2)
         self.assertEqual(results.count('rejected'),1); item.refresh_from_db()
         self.assertIn(item.preparing_at,results); self.assertEqual(item.queued_at,queued)
 
     def test_two_ready_requests_only_one_transition(self):
-        order=self.confirmed(); item=order.items.first(); item=transition_kitchen_item(order.pk,item.pk,'PREPARING',actor=self.staff)
+        order=self.confirmed(); item=order.items.first(); item=transition_kitchen_item(order.pk,item.pk,'PREPARING',actor=self.admin)
         prepared=item.preparing_at
-        results=self.race([lambda actor:transition_kitchen_item(order.pk,item.pk,'READY',actor=actor).ready_at]*2)
-        self.assertEqual(results.count('rejected'),1); item.refresh_from_db()
-        self.assertIn(item.ready_at,results); self.assertEqual(item.preparing_at,prepared)
+        results=self.race([lambda actor:transition_kitchen_item(order.pk,item.pk,'READY',actor=self.admin).ready_at]*2)
+        item.refresh_from_db()
+        self.assertEqual(results,[item.ready_at,item.ready_at])
+        self.assertEqual(item.preparing_at,prepared)
 
     def test_simultaneous_adds_have_no_lost_total(self):
-        order=self.confirmed(); old=order.total_amount
+        order=self.confirmed(); old=order.subtotal
         results=self.race([lambda actor:add_order_item(order.pk,actor=actor,menu_item_id=self.menu.pk,quantity=2).pk]*2)
         self.assertNotIn('rejected',results); order.refresh_from_db()
-        self.assertEqual(order.total_amount,old+4*self.menu.price)
+        self.assertEqual(order.subtotal,old+4*self.menu.price)
+        self.assertEqual(order.total_amount,Decimal('2311512.91'))
         self.assertEqual(order.items.filter(source='DIRECT',kitchen_status='DRAFT').count(),2)
 
     def test_simultaneous_send_queues_each_draft_once(self):
@@ -339,10 +354,12 @@ class Module04ConcurrencyTests(KitchenFixtures,TransactionTestCase):
     def test_cancel_vs_start_cannot_lose_history_or_money(self):
         order=self.confirmed(); line=order.items.first()
         results=self.race([lambda actor:transition_kitchen_item(order.pk,line.pk,'CANCELLED',actor=actor).kitchen_status,
-                           lambda actor:transition_kitchen_item(order.pk,line.pk,'PREPARING',actor=actor).kitchen_status])
+                           lambda actor:transition_kitchen_item(order.pk,line.pk,'PREPARING',actor=self.admin).kitchen_status])
         self.assertEqual(results.count('rejected'),1); order.refresh_from_db(); line.refresh_from_db()
         self.assertTrue(OrderItem.objects.filter(pk=line.pk).exists())
-        self.assertEqual(order.total_amount,sum(order.items.exclude(kitchen_status='CANCELLED').values_list('line_total',flat=True)))
+        subtotal = sum(order.items.exclude(kitchen_status='CANCELLED').values_list('line_total',flat=True))
+        self.assertEqual(order.subtotal, subtotal)
+        self.assertEqual(order.total_amount, subtotal - (subtotal * Decimal('.03')).quantize(Decimal('.01'), rounding=ROUND_HALF_UP))
 
 
 class Module04MigrationTests(TransactionTestCase):

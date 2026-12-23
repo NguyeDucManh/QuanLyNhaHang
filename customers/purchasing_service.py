@@ -38,6 +38,10 @@ def create_purchase_order(*, actor, supplier, items, request_key, expected_date=
     supplier = Supplier.objects.select_for_update().get(pk=supplier.pk)
     if not supplier.is_active: raise ValidationError('Nhà cung cấp ngừng hoạt động.')
     po = save_validated(PurchaseOrder(code='PO-'+str(key), supplier=supplier, created_by=actor, request_key=key, expected_date=expected_date, note=note))
+    return save_order_lines(po, items, quantities, ingredients)
+
+
+def save_order_lines(po, items, quantities, ingredients):
     total = Decimal(0)
     for item in items:
         ingredient = ingredients[item['ingredient'].pk]
@@ -47,6 +51,27 @@ def create_purchase_order(*, actor, supplier, items, request_key, expected_date=
         total += amount
     po.subtotal = total
     return save_validated(po)
+
+
+@with_actor
+@transaction.atomic
+def revise_purchase_order(pk, *, actor, supplier, items, expected_date=None, note=''):
+    require_inventory_actor(actor, 'change_purchaseorder')
+    po = PurchaseOrder.objects.select_for_update().get(pk=pk)
+    if po.status != PurchaseOrder.Status.DRAFT:
+        raise ValidationError('Chỉ sửa được đơn mua đang soạn.')
+    if not items or (expected_date and expected_date < timezone.localdate()):
+        raise ValidationError('Cần nguyên liệu và ngày dự kiến hợp lệ.')
+    quantities = {item['ingredient'].pk: decimal_value(item['quantity'], positive=True) for item in items}
+    if len(quantities) != len(items):
+        raise ValidationError('Nguyên liệu trùng.')
+    ingredients = locked_ingredients(quantities)
+    supplier = Supplier.objects.select_for_update().get(pk=supplier.pk)
+    if not supplier.is_active:
+        raise ValidationError('Nhà cung cấp ngừng hoạt động.')
+    po.supplier, po.expected_date, po.note = supplier, expected_date, note
+    po.items.all().delete()
+    return save_order_lines(po, items, quantities, ingredients)
 
 
 @with_actor

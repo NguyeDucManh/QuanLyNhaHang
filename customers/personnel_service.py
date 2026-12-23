@@ -1,12 +1,27 @@
 """Manual schedules, attendance and payroll. Employee row is the common lock."""
+from calendar import monthrange
+
 from .audit_service import with_actor
 from decimal import Decimal, ROUND_HALF_UP
 from django.core.exceptions import ValidationError, PermissionDenied
 from django.db import transaction
 from django.utils import timezone
-from .models import Employee, Shift, WorkSchedule, Attendance, PayrollPeriod, Payroll
+from .models import Employee, Shift, ShiftRegistration, WorkSchedule, Attendance, PayrollPeriod, Payroll
 from .rbac import has_capability, get_role
 from .business_service import save_validated, decimal_value
+
+HOURLY_PAY_RATE = Decimal('35000')
+ADMIN_MONTHLY_PAY = Decimal('13000000')
+
+
+def employee_pay_policy(employee):
+    monthly = get_role(employee.user) == 'ADMIN'
+    return {
+        'monthly': monthly,
+        'rate': ADMIN_MONTHLY_PAY if monthly else HOURLY_PAY_RATE,
+        'unit': 'tháng' if monthly else 'giờ',
+    }
+
 
 def require(actor, permission):
     if not has_capability(actor,'customers.'+permission): raise PermissionDenied
@@ -34,6 +49,8 @@ def save_schedule(form, *, actor, source='MANUAL'):
     require(actor,'change_workschedule' if form.instance.pk else 'add_workschedule')
     values=form.cleaned_data
     employee=employee_lock(values['employee'].pk); active_employee(employee)
+    if get_role(employee.user) == 'ADMIN':
+        raise ValidationError('Quản trị viên hưởng lương tháng và không tham gia phân ca.')
     shift=Shift.objects.select_for_update().get(pk=values['shift'].pk)
     if not shift.is_active: raise ValidationError('Ca không hoạt động.')
     old=WorkSchedule.objects.select_for_update().get(pk=form.instance.pk) if form.instance.pk else None
@@ -52,15 +69,24 @@ def save_schedule(form, *, actor, source='MANUAL'):
 def schedule_state(pk, state, *, actor):
     require(actor,'change_workschedule')
     snapshot=WorkSchedule.objects.get(pk=pk); employee=employee_lock(snapshot.employee_id)
+    shift = Shift.objects.select_for_update().get(pk=snapshot.shift_id)
     obj=WorkSchedule.objects.select_for_update().get(pk=pk)
     if period_frozen(employee.pk,obj.work_date) or hasattr(obj,'attendance'): raise ValidationError('Lịch đã chấm công/kỳ lương khóa.')
     if state not in ('APPROVED','CANCELLED') or obj.status not in ('DRAFT','APPROVED') or state==obj.status: raise ValidationError('Chuyển trạng thái không hợp lệ.')
     if state=='APPROVED':
         active_employee(employee)
-        if not obj.shift.is_active: raise ValidationError('Ca không hoạt động.')
+        if not shift.is_active: raise ValidationError('Ca không hoạt động.')
         obj.approved_by=actor; obj.approved_at=timezone.now()
     obj.status=state
-    return save_validated(obj)
+    saved = save_validated(obj)
+    registration = ShiftRegistration.objects.filter(
+        employee=employee, shift=shift, work_date=obj.work_date,
+    )
+    if state == 'APPROVED':
+        registration.filter(status='ASSIGNED').update(status='PUBLISHED', updated_at=timezone.now())
+    else:
+        registration.filter(status__in=['ASSIGNED', 'PUBLISHED']).update(status='APPROVED', updated_at=timezone.now())
+    return saved
 
 @with_actor
 @transaction.atomic
@@ -119,6 +145,11 @@ def confirm_attendance(pk, *, actor):
     obj.confirmed_by=actor; obj.confirmed_at=timezone.now()
     return save_validated(obj)
 
+def is_monthly_period(period):
+    first, last = period.start_date, period.end_date
+    return first.day == 1 and first.replace(day=monthrange(first.year, first.month)[1]) == last
+
+
 def money(n): return n.quantize(Decimal('.01'),rounding=ROUND_HALF_UP)
 
 
@@ -136,29 +167,37 @@ def calculate_payroll(employee_id, period_id, *, actor, allowance=0, bonus=0, de
     if Payroll.objects.filter(employee=employee,period__start_date__lte=period.end_date,period__end_date__gte=period.start_date).exclude(period=period).exists():
         raise ValidationError('Nhân viên đã có bảng lương cho kỳ chồng lấn.')
     if payroll and payroll.status!='DRAFT': raise ValidationError('Bảng lương đã duyệt/ghi nhận trả, không thể tính lại.')
-    rows=list(Attendance.objects.select_for_update(of=('self',)).select_related('work_schedule').filter(employee=employee,work_date__range=(period.start_date,period.end_date),confirmed_at__isnull=False).order_by('pk'))
-    hours=Decimal(0); overtime=Decimal(0)
-    for row in rows:
-        if not row.check_in_time or not row.check_out_time or row.status in ('ABSENT','LEAVE'): continue
-        regular=exact_hours(min(row.check_out_time,row.work_schedule.end_at)-max(row.check_in_time,row.work_schedule.start_at))
-        hours+=regular; overtime+=max(Decimal(0),exact_hours(row.check_out_time-row.check_in_time)-regular)
-    # The existing draft records the rate used for that historical period.
-    # Recalculating attendance must not apply today's salary retroactively.
-    base_salary = payroll.base_salary if payroll else employee.base_salary
-    snapshot = payroll.calculation_snapshot if payroll else {}
-    standard_hours = Decimal(snapshot.get('standard_hours', period.standard_hours))
-    overtime_multiplier = Decimal(snapshot.get('overtime_multiplier', period.overtime_multiplier))
-    rate=base_salary/standard_hours
-    earned=money(rate*min(hours,standard_hours)); overtime_pay=money(rate*overtime*overtime_multiplier)
-    allowance=decimal_value(allowance,2); bonus=decimal_value(bonus,2); deduction=decimal_value(deduction,2)
-    gross=earned+overtime_pay+allowance+bonus
-    if deduction>gross: raise ValidationError('Khấu trừ vượt lương tổng.')
-    obj=payroll or Payroll(employee=employee,period=period)
-    obj.base_salary=base_salary; obj.working_hours=money(hours); obj.overtime_hours=money(overtime)
-    obj.earned_base=earned; obj.overtime_pay=overtime_pay; obj.allowance=allowance; obj.bonus=bonus; obj.deduction=deduction
-    obj.gross_salary=gross; obj.net_salary=gross-deduction
-    obj.calculation_snapshot={'base_salary':str(base_salary),'standard_hours':str(standard_hours),'overtime_multiplier':str(overtime_multiplier),
-                              'exact_regular_hours':str(hours),'exact_overtime_hours':str(overtime),'attendance':attendance_snapshot(rows)}
+    rows=list(Attendance.objects.select_for_update(of=('self',)).select_related('work_schedule__shift').filter(employee=employee,work_date__range=(period.start_date,period.end_date),confirmed_at__isnull=False).order_by('pk'))
+    policy = employee_pay_policy(employee)
+    fixed = policy['monthly']
+    if fixed and not is_monthly_period(period):
+        raise ValidationError('Chọn kỳ lương trọn tháng để tính lương quản trị viên.')
+    hours = Decimal(0)
+    worked_shifts = []
+    previous_end = None
+    if not fixed:
+        for row in sorted(rows, key=lambda row: (row.check_in_time is None, row.check_in_time)):
+            if (not row.check_in_time or not row.check_out_time or row.status in ('ABSENT', 'LEAVE')
+                    or row.work_schedule.status != 'APPROVED'):
+                continue
+            if previous_end and row.check_in_time < previous_end:
+                raise ValidationError('Giờ chấm công đã xác nhận bị trùng. Kiểm tra trước khi tính lương.')
+            previous_end = row.check_out_time
+            duration = exact_hours(row.check_out_time - row.check_in_time)
+            hours += duration
+            worked_shifts.append({'name': row.work_schedule.shift.name, 'date': row.work_date.isoformat(),
+                                  'hours': str(money(duration))})
+    rate = policy['rate']
+    earned = money(rate if fixed else hours * rate)
+    obj = payroll or Payroll(employee=employee, period=period)
+    obj.base_salary = rate
+    obj.working_hours = money(hours)
+    obj.overtime_hours = obj.overtime_pay = obj.allowance = obj.bonus = obj.deduction = Decimal(0)
+    obj.earned_base = obj.gross_salary = obj.net_salary = earned
+    obj.calculation_snapshot = {
+        'policy': 'monthly' if fixed else 'hourly', 'rate': str(rate),
+        'worked_shifts': worked_shifts, 'attendance': [] if fixed else attendance_snapshot(rows),
+    }
     return save_validated(obj)
 
 @with_actor
@@ -169,9 +208,9 @@ def payroll_state(pk,state,*,actor,salary_evidence=''):
     obj=Payroll.objects.select_for_update().get(pk=pk)
     if state=='APPROVED' and obj.status=='DRAFT':
         rows=list(Attendance.objects.filter(employee=employee,work_date__range=(obj.period.start_date,obj.period.end_date),confirmed_at__isnull=False).order_by('pk'))
-        if obj.calculation_snapshot.get('attendance')!=attendance_snapshot(rows):
+        if obj.calculation_snapshot.get('policy') != 'monthly' and obj.calculation_snapshot.get('attendance') != attendance_snapshot(rows):
             raise ValidationError('Giờ công đã đổi; tính lại phiếu trước khi duyệt.')
-        if obj.base_salary != employee.base_salary:
+        if not obj.calculation_snapshot.get('policy') and obj.base_salary != employee.base_salary:
             salary_evidence = salary_evidence.strip()
             if not salary_evidence or len(salary_evidence) > 500:
                 raise ValidationError('Nhập căn cứ xác nhận mức lương cơ sở của kỳ trên trang chi tiết (tối đa 500 ký tự).')

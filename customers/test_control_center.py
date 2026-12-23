@@ -49,6 +49,37 @@ class ControlCenterTests(BusinessData,TestCase):
     def test_customer_cannot_access_management_data(self):
         self.client.force_login(self.customer)
         self.assertEqual(self.client.get(reverse('admin_home'),{'control_data':'1'}).status_code,403)
+
+    def test_period_changes_history_without_changing_current_tables(self):
+        self.completed()
+        self.client.force_login(self.admin)
+        url = reverse('admin_home')
+        today = self.client.get(url, {'control_data': '1', 'period': 'today'}).json()
+        yesterday = self.client.get(url, {'control_data': '1', 'period': 'yesterday'}).json()
+        self.assertGreater(today['orders']['period'], yesterday['orders']['period'])
+        self.assertEqual(today['tables'], yesterday['tables'])
+        self.assertEqual(len(yesterday['finance']['series']), 1)
+        self.assertNotEqual(today['period']['first'], yesterday['period']['first'])
+    def test_explicit_day_takes_precedence_over_stale_today(self):
+        from .control_center import selected_period
+
+        day = timezone.localdate() - timedelta(days=3)
+        self.assertEqual(selected_period({'period': 'today', 'from': day.isoformat()}),
+                         (day, day, 'day', False))
+
+    def test_single_date_and_custom_range_preserve_filter_mode(self):
+        from .control_center import selected_period
+
+        today = timezone.localdate()
+        day = today - timedelta(days=3)
+        self.assertEqual(selected_period({'period': 'today', 'report_date': day.isoformat()}),
+                         (day, day, 'day', False))
+        self.assertEqual(selected_period({'period': 'custom', 'from': day.isoformat(),
+                                          'to': day.isoformat()}),
+                         (day, day, 'custom', False))
+        self.assertTrue(selected_period({'period': 'custom', 'from': day.isoformat()})[-1])
+        self.assertEqual(selected_period({'period': '7'}), (today - timedelta(days=6), today, '7', False))
+
     def test_snapshot_does_not_expire_or_change_existing_bookings(self):
         b=self.booking();BookingDeposit.objects.filter(booking=b).update(expires_at=timezone.now()-timedelta(minutes=1))
         # PK range must match the explicitly requested monitored group.
@@ -103,17 +134,20 @@ class ControlCenterTests(BusinessData,TestCase):
         with tempfile.TemporaryDirectory() as folder,override_settings(AI_MODEL_ROOT=Path(folder)):
             from .ai.artifacts import new_version,publish
             publish(new_version('forecast'),{'data_provenance':{'synthetic_days':3,'real_days':67},'series':{'revenue':{'best_model':'Random Forest','metrics':{'Random Forest':{'MAE':1}}}}})
-            with patch('customers.control_center.real_forecast') as predict:
-                result=forecast_data()
-            self.assertFalse(result['verified']);self.assertEqual(result['points'],[]);self.assertIsNone(result['metrics']);predict.assert_not_called()
+            result = forecast_data()
+            self.assertFalse(result['verified'])
+            self.assertEqual(result['points'], [])
+            self.assertIsNone(result['metrics'])
+
     def test_verified_real_forecast_preserves_actual_dates_and_metrics(self):
-        with tempfile.TemporaryDirectory() as folder,override_settings(AI_MODEL_ROOT=Path(folder)):
-            from .ai.artifacts import new_version,publish
-            publish(new_version('forecast'),{'data_provenance':{'synthetic_days':0,'real_days':70},'series':{'revenue':{'best_model':'Linear Regression','metrics':{'Linear Regression':{'MAE':12,'RMSE':15,'MAPE':0}}}}})
-            with patch('customers.control_center.real_forecast',return_value={'series':{'revenue':[{'date':'2026-01-01','predicted':123}]}}):
-                result=forecast_data()
-            self.assertTrue(result['verified']);self.assertEqual(result['metrics']['MAPE'],0)
-            self.assertEqual(result['points'][0]['date'],'2026-01-01')
+        report = {'source': 'real', 'series': {'revenue': [{'date': '2026-01-01', 'predicted': 123}]},
+                  'model': {'method': 'Linear Regression', 'test': {'Linear Regression': {'mae': 12, 'rmse': 15, 'mape': 0}}}}
+        with patch('customers.control_center.operational_forecast', return_value=report):
+            result = forecast_data()
+        self.assertTrue(result['verified'])
+        self.assertEqual(result['metrics']['MAPE'], 0)
+        self.assertEqual(result['points'][0]['date'], '2026-01-01')
+
     def test_rebook_is_owned_post_only_and_creates_draft_not_booking(self):
         b=self.booking();before=Booking.objects.count();self.client.force_login(self.customer)
         self.assertEqual(self.client.get(reverse('customer_booking_rebook',args=[b.pk])).status_code,405)

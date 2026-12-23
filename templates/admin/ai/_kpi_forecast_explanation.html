@@ -1,0 +1,6 @@
+﻿{% load money %}
+{% if breakdown %}
+<p>Mức tham chiếu cả kỳ: {{ breakdown.base|vi_integer }} {{ unit }}.</p>
+<ul>{% for name, amount in breakdown.terms %}<li>{{ name }} · {% if amount > 0 %}+{% endif %}{{ amount|vi_integer }} {{ unit }}</li>{% endfor %}</ul>
+{% if breakdown.floor %}<p>Điều chỉnh về mức không âm: +{{ breakdown.floor|vi_integer }} {{ unit }}.</p>{% endif %}
+{% endif %}

@@ -1,4 +1,5 @@
-{% load money %}
+{% load money ui_vi %}
+{% include 'admin/restaurant/_messages.html' %}
   <div class="business-actions order-kpis">
     <span>Tổng bàn <strong>{{ table_total }}</strong></span><span>Bàn có lịch <strong>{{ table_booked }}</strong></span>
     <span>Trống <strong>{{ table_free }}</strong></span><span>Đang phục vụ <strong>{{ table_occupied }}</strong></span>
@@ -13,13 +14,16 @@
   <h2>{{ area }}</h2>
   <div class="booking-monitor-grid">
     {% for table, reservations, state, label, orders in tables %}
-    <details class="booking-monitor-table" data-table-state="{{ state }}" data-realtime-key="{{ table.pk }}">
-      <summary>
-        <span class="booking-monitor-icon" aria-hidden="true"><i></i><b></b><i></i></span>
+    <article class="booking-monitor-table" data-table-state="{{ state }}">
+      <button type="button" class="table-map-trigger" data-popup-open="monitor-table-{{ table.pk }}">
+        {% include "admin/restaurant/_table_seats.html" %}
         <strong>{{ table.code }}</strong><span>{{ table.capacity }} ghế · {{ label }}</span>
         <small>Xem chi tiết</small>
-      </summary>
-      <div class="booking-monitor-detail">
+      </button>
+      <dialog class="management-popup" id="monitor-table-{{ table.pk }}" aria-labelledby="monitor-title-{{ table.pk }}">
+        <header><h2 id="monitor-title-{{ table.pk }}">{{ table.code }}</h2><form method="dialog"><button class="view-button">Đóng</button></form></header>
+        <p>{{ table.area.name }} · {{ table.capacity }} ghế · {{ label }}</p>
+        <div class="booking-monitor-detail">
         {% for order in orders %}
         <article>
           <h3><a href="{% url 'admin_order_detail' order.pk %}">{{ order.display_number }}</a></h3>
@@ -28,22 +32,38 @@
           <p>Phục vụ · {{ order.monitor_assignee.full_name|default:"Chưa phân công" }}</p>
           <p>Tổng tiền · <strong>{{ order.total_amount|money }}</strong></p>
           {% if show_invoices %}<p>Thanh toán · {{ order.invoice.get_status_display|default:"Chưa lập hóa đơn" }}</p>{% endif %}
-          {% if show_items %}<h4>Món đã gọi và trạng thái bếp</h4><ul>{% for item in order.items.all %}<li>{{ item.item_name }} × {{ item.quantity }} · {{ item.get_kitchen_status_display }}</li>{% empty %}<li>Chưa có món.</li>{% endfor %}</ul>{% endif %}
+          {% if show_items %}<h4>Món đã gọi và trạng thái bếp</h4><ul>{% for item in order.items.all %}<li>{{ item.item_name }} × {{ item.quantity }} · {{ item|kitchen_stage }}</li>{% empty %}<li>Chưa có món.</li>{% endfor %}</ul>{% endif %}
         </article>
         {% empty %}{% if show_orders %}<p>Không tìm thấy đơn đang phục vụ cho bàn này vào ngày đã chọn.</p>{% endif %}{% endfor %}
-      <h3>Booking trong ngày</h3>
-      {% for booking in reservations %}{% include 'admin/restaurant/_monitor_slot.html' %}{% empty %}<p>Chưa có lịch đặt trong ngày.</p>{% endfor %}
+      <h3>Lịch đặt bàn trong ngày</h3>
+      {% for booking in reservations %}
+        <article>
+          <h4>Thông tin đặt bàn #{{ booking.pk }}</h4>
+          {% include 'admin/restaurant/_monitor_slot.html' %}
+          {% if booking.monitor_can_check_in %}
+            <form method="post" data-booking-monitor-arrival action="{% url 'booking_operations' booking.pk %}?{{ request.GET.urlencode }}">
+              {% csrf_token %}
+              <input type="hidden" name="action" value="CHECKED_IN">
+              <input type="hidden" name="monitor_table" value="{{ table.pk }}">
+              <button class="primary-button booking-monitor-action" type="submit">Xác nhận khách đến</button>
+            </form>
+          {% elif booking.monitor_order %}
+            <a class="primary-button booking-monitor-action" href="{% url 'admin_order_detail' booking.monitor_order.pk %}">Xem đơn hàng</a>
+          {% endif %}
+        </article>
+      {% empty %}<p>Chưa có lịch đặt trong ngày.</p>{% endfor %}
       {% if show_history %}<a href="{% url 'table_history' table.pk %}">Lịch sử bàn</a>{% endif %}
-      </div>
-    </details>
+        </div>
+      </dialog>
+    </article>
     {% endfor %}
   </div>
 </section>
 {% endfor %}
 <section class="panel">
-  <h2>Timeline theo giờ</h2>
+  <h2>Lịch theo giờ</h2>
   {% for booking in timeline %}
-    <article class="booking-monitor-table"><strong>{{ booking.table.code|default:'Chưa gán bàn' }}</strong>{% include 'admin/restaurant/_monitor_slot.html' %}</article>
+    <article class="booking-monitor-table"><strong>{{ booking.table_codes|default:'Chưa gán bàn' }}</strong>{% include 'admin/restaurant/_monitor_slot.html' %}</article>
   {% empty %}<p>Chưa có lượt đặt bàn trong ngày.</p>{% endfor %}
 </section>
 

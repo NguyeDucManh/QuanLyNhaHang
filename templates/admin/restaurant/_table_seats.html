@@ -1,0 +1,2 @@
+{% load ui_vi %}
+<span class="table-seats" data-capacity="{{ table.capacity }}" aria-hidden="true"><b></b>{% for seat in table.capacity|table_seats %}<i></i>{% endfor %}</span>

@@ -1,12 +1,46 @@
 """Permission-scoped, read-only projections for the existing management dashboard."""
 from datetime import timedelta
-from functools import lru_cache
 from django.db.models import Count, Sum, F, Q
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.dateparse import parse_date
+from .ai.operational_forecast import operational_forecast
+from .settled_sales import eligible_invoices, recognized_revenue, scope
 from .rbac import has_capability, get_role, management_access
 from .models import (Booking, BookingDeposit, RestaurantTable, Order, OrderItem,
-                     Payment, Ingredient, AuditLog, WorkSchedule)
+                     Payment, Ingredient, AuditLog, WorkSchedule, BookingVisit)
+
+
+PERIOD_CHOICES = (('today', 'Hôm nay'), ('yesterday', 'Hôm qua'), ('7', '7 ngày'),
+                  ('30', '30 ngày'), ('month', 'Tháng này'), ('year', 'Năm nay'),
+                  ('day', 'Chọn một ngày'), ('custom', 'Khoảng tùy chọn'))
+
+
+def selected_period(params, *, default='today'):
+    today = timezone.localdate()
+    selected = params.get('period', default)
+    explicit_day = params.get('report_date')
+    legacy_day = selected == 'today' and params.get('from') not in (None, '', today.isoformat())
+    if selected in ('day', 'custom') or explicit_day or legacy_day:
+        single = selected != 'custom' and not (legacy_day and params.get('to') not in (None, '', today.isoformat()))
+        try:
+            start = parse_date((explicit_day if single else None) or params.get('from', ''))
+            end = start if single else parse_date(params.get('to', ''))
+        except ValueError:
+            start = end = None
+        if start and end and start <= end <= today and (end - start).days <= 366:
+            return start, end, 'day' if single else 'custom', False
+        return today, today, 'today', True
+    if selected == 'yesterday':
+        yesterday = today - timedelta(days=1)
+        return yesterday, yesterday, selected, False
+    if selected in ('7', '30'):
+        return today - timedelta(days=int(selected)-1), today, selected, False
+    if selected == 'month':
+        return today.replace(day=1), today, selected, False
+    if selected == 'year':
+        return today.replace(month=1, day=1), today, selected, False
+    return today, today, 'today', False
 
 
 def capabilities(user):
@@ -21,50 +55,52 @@ def capabilities(user):
             'ga':management_access(user)['ai-schedule']}
 
 
-@lru_cache(maxsize=4)
-def real_forecast(version):
-    from .ai.forecast_service import predict
-    result=predict(7)
-    provenance=result['metadata'].get('data_provenance',{})
-    if result.get('version')!=version or provenance.get('synthetic_days')!=0 or not provenance.get('real_days'):
-        raise ValueError('Forecast artifact changed or provenance is not verified')
-    return result
-
-
 def forecast_data():
-    from .ai.artifacts import latest,read_json
-    try:
-        meta=read_json(latest('forecast')/'metadata.json')
-        provenance=meta.get('data_provenance',{})
-        base={'model':meta.get('series',{}).get('revenue',{}).get('best_model','Chưa xác định'),
-              'version':meta.get('version'),'trained_at':meta.get('trained_at'),'points':[],'metrics':None}
-        # Unknown or mixed provenance cannot be presented as real restaurant data.
-        if provenance.get('synthetic_days')!=0 or not provenance.get('real_days'):
-            return {**base,'message':'Artifact hiện có chứa dữ liệu mô phỏng hoặc chưa xác minh nguồn. Không dùng làm dự báo vận hành.','verified':False}
-        result=real_forecast(meta['version'])
-        summary=meta['series']['revenue']
-        metrics=summary.get('metrics',{}).get(summary['best_model'])
-        return {**base,'verified':True,'points':result['series']['revenue'],'metrics':metrics,
-                'message':'Kết quả từ mô hình hiện có; ngày trên biểu đồ giữ đúng mốc dự báo của artifact.',
-                'stale':bool(result['series']['revenue'] and result['series']['revenue'][-1]['date']<str(timezone.localdate()))}
-    except (ValueError,FileNotFoundError,KeyError,TypeError,OSError):
-        return {'verified':False,'points':[],'metrics':None,'message':'Chưa có mô hình hoặc kết quả dự báo hợp lệ. Mở trang AI để kiểm tra.'}
+    report = operational_forecast(7, observations=True)
+    model = report.get('model') or {}
+    points = report['series'].get('revenue', [])
+    method = model.get('method')
+    metrics = model.get('test', {}).get(method)
+    return {
+        'model': method or ('Trung bình theo thứ' if points else None),
+        'version': model.get('version'), 'trained_at': model.get('trained_at'),
+        'points': points, 'metrics': {key.upper(): metrics[key] for key in ('mae', 'rmse', 'mape')} if metrics else None,
+        'verified': bool(points), 'stale': model.get('needs_retraining', False),
+        'message': ('Chế độ trình diễn · có dữ liệu mô phỏng.' if report['source'] == 'combined'
+                    else 'Dự báo từ giao dịch PostgreSQL đã đối soát.'),
+    }
 
 
 def snapshot(request):
     access=capabilities(request.user)
-    now=timezone.now();today=timezone.localdate();first=today-timedelta(days=13)
+    now=timezone.now();today=timezone.localdate()
+    first, last, selected, invalid = selected_period(request.GET)
+    period = (first, last)
     data={'access':access,'updated_at':timezone.localtime(now).isoformat(),'date':today.strftime('%d/%m/%Y')}
+    data['period'] = {'selected': selected, 'choices': PERIOD_CHOICES, 'first': first.isoformat(),
+                      'last': last.isoformat(), 'today': today.isoformat(),
+                      'label': f'{first:%d/%m/%Y}' if first == last else f'{first:%d/%m/%Y} – {last:%d/%m/%Y}',
+                      'date_fields': [(key, label, day.isoformat(), day.strftime('%d/%m/%Y'))
+                                      for key, label, day in (('report_date', 'Ngày báo cáo', first),
+                                                              ('from', 'Từ ngày', first), ('to', 'Đến ngày', last))],
+                      'invalid': invalid}
     if access['finance']:
-        paid=Payment.objects.filter(status='SUCCEEDED',paid_at__date__gte=first,paid_at__date__lte=today).exclude(
-            invoice__order__note__startswith=Order.DEMO_TRANSACTION_PREFIX)
+        from .report_service import confirmed_invoice_receipts, management_report_source
+        paid = confirmed_invoice_receipts(period)
         totals=dict(paid.values('paid_at__date').annotate(total=Sum('amount')).values_list('paid_at__date','total'))
-        data['finance']={'today':str(totals.get(today,0)),
+        data['finance']={'today':str(totals.get(today,0)), 'total': str(sum(totals.values())),
+                         'recognized_revenue': str(recognized_revenue(period, source=management_report_source(request))),
+                         'invoice_count': paid.values('invoice_id').distinct().count(),
                          'pending':Payment.objects.filter(status='PENDING').count(),
                          'failed':Payment.objects.filter(status='FAILED').count(),
-                         'series':[{'date':str(first+timedelta(days=i)),'value':str(totals.get(first+timedelta(days=i),0))} for i in range(14)]}
+                         'series':[{'date': day.isoformat(), 'date_label': day.strftime('%d/%m/%Y'),
+                                    'value': str(totals.get(day, 0))}
+                                   for i in range((last-first).days+1) for day in [first+timedelta(days=i)]]}
     if access['orders']:
-        data['orders']={'today':Order.objects.filter(created_at__date=today).count(),
+        from .report_service import management_report_source
+        historical_orders = scope(Order.objects.all(), path='note', source=management_report_source(request))
+        data['orders']={'today':historical_orders.filter(created_at__date=today).count(),
+                        'period':historical_orders.filter(created_at__date__range=period).count(),
                         'active':Order.objects.filter(status__in=['PENDING','CONFIRMED','PREPARING']).count(),
                         'recent':[{'id': order.pk, 'order_number': order.display_number, 'status': order.status,
                                    'total_amount': order.total_amount} for order in Order.objects.order_by('-created_at')[:5]]}
@@ -75,7 +111,10 @@ def snapshot(request):
             occupied.update(Order.objects.filter(status__in=['PENDING','CONFIRMED','PREPARING'],table__in=tables).values_list('table_id',flat=True))
         reserved=set()
         if access['bookings']:
-            reserved=set(Booking.objects.filter(table__in=tables,start_time__lte=now,end_time__gt=now).filter(Q(status__in=['CONFIRMED','PENDING'])|Q(status='PENDING_DEPOSIT',deposit__expires_at__gt=now,deposit__status__in=['PENDING','FAILED'])).values_list('table_id',flat=True))
+            from .booking_service import held_table_ids, overlapping_bookings
+
+            holds = overlapping_bookings(now, now + timezone.timedelta(microseconds=1))
+            reserved = held_table_ids(holds).intersection(tables.values_list('pk', flat=True))
         maintenance=set(tables.filter(status='MAINTENANCE').values_list('pk',flat=True))
         occupied-=maintenance;reserved-=occupied|maintenance
         total=tables.count()
@@ -83,10 +122,10 @@ def snapshot(request):
                         'available':total-len(maintenance|occupied|reserved) if access['bookings'] and access['orders'] else None,
                         'maintenance':len(maintenance)}
     if access['menu']:
-        actual_items = OrderItem.objects.filter(
-            order__invoice__status='PAID',
-            order__invoice__paid_at__date__range=(today - timedelta(days=29), today),
-        ).exclude(order__note__startswith=Order.DEMO_TRANSACTION_PREFIX).exclude(kitchen_status='CANCELLED')
+        invoices = eligible_invoices(require_customer=False, source='real').filter(
+            paid_at__date__range=period, total_amount__gt=F('refunded_total'),
+        )
+        actual_items = OrderItem.objects.filter(order__invoice__in=invoices).exclude(kitchen_status='CANCELLED')
         data['top_items'] = list(actual_items.values('item_name').annotate(
             quantity=Sum('quantity')).order_by('-quantity', 'item_name')[:5])
     if access['inventory']:
@@ -97,8 +136,13 @@ def snapshot(request):
         data['deposits']={'statuses':list(deposits.values('status').annotate(count=Count('pk'))),
                           'collected_today':str(deposits.filter(status='SUCCEEDED',paid_at__date=today).exclude(
                               booking__note__startswith=Order.DEMO_TRANSACTION_PREFIX).aggregate(total=Sum('amount'))['total'] or 0),
+                          'collected_period': str(deposits.filter(status='SUCCEEDED', paid_at__date__range=period)
+                                                .exclude(booking__note__startswith=Order.DEMO_TRANSACTION_PREFIX)
+                                                .aggregate(total=Sum('amount'))['total'] or 0),
                           'pending':deposits.filter(status__in=['PENDING','FAILED'],expires_at__gt=now,booking__status='PENDING_DEPOSIT').count()}
     if access['bookings']:
+        data['recorded_visits'] = BookingVisit.objects.filter(state='CHECKED_IN', occurred_at__date__range=period).exclude(
+            booking__note__startswith=Order.DEMO_TRANSACTION_PREFIX).aggregate(guests=Sum('booking__guests'))['guests']
         bookings=Booking.objects.filter(pk__range=(15,24)).select_related('table')
         if access['deposits']: bookings=bookings.select_related('deposit')
         bookings=list(bookings.order_by('pk'))
@@ -138,15 +182,15 @@ def snapshot(request):
     if access['forecast']:
         data['forecast']=forecast_data()
         if access['inventory']:
-            data['inventory_prediction']={'rows':[],'message':'Chưa có dự báo từ dữ liệu thực tế được xác minh.'}
-            if data['forecast']['verified']:
-                from .ai.inventory_ai_service import calculate
-                from .ai.artifacts import latest,read_json
-                try:
-                    version=read_json(latest('forecast')/'metadata.json')['version']
-                    rows=calculate(real_forecast(version))
-                    data['inventory_prediction']={'rows':[{'name':r['ingredient'].name,'risk':r['risk'],'purchase':str(r['recommended_purchase']),'unit':r['ingredient'].unit} for r in rows if r['covered'] and r['risk']!='NORMAL'][:6],'message':'Dùng công thức và mô hình hiện có, không tự động nhập kho.'}
-                except (ValueError,FileNotFoundError,KeyError): pass
+            from .ai.inventory_ai_service import warehouse_forecast
+
+            rows, _, _ = warehouse_forecast()
+            data['inventory_prediction'] = {
+                'rows': [{'name': row['ingredient'].name, 'risk': row['risk'],
+                          'purchase': str(row['recommended_purchase']), 'unit': row['ingredient'].unit}
+                         for row in rows if row['recommended_purchase']][:6],
+                'message': 'Đề xuất dựa trên tồn khả dụng, nhu cầu và tồn an toàn.',
+            }
     if access['ga']:
         proposal=request.session.get('ga_proposal')
         data['ga']={'saved_ai':WorkSchedule.objects.filter(source='AI').count(),

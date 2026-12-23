@@ -1,6 +1,7 @@
 import uuid
 from decimal import Decimal
 from django import forms
+from django.core.exceptions import NON_FIELD_ERRORS
 from django.forms import formset_factory
 from django.contrib.auth.models import User
 from django.utils import timezone
@@ -11,6 +12,9 @@ class CategoryForm(forms.ModelForm):
     class Meta:
         model=Category
         fields=('name','slug','is_active')
+        labels = {'slug': 'Tên đường dẫn'}
+        error_messages = {'name': {'unique': 'Tên danh mục đã tồn tại.'},
+                          'slug': {'unique': 'Tên đường dẫn đã tồn tại.'}}
 
 
 class SupplierForm(forms.ModelForm):
@@ -18,19 +22,27 @@ class SupplierForm(forms.ModelForm):
         model=Supplier
         fields=('code','name','contact_name','phone','email','address','is_active')
         widgets={'address':forms.Textarea(attrs={'rows':3})}
+        labels = {'email': 'Thư điện tử'}
+        error_messages = {'code': {'unique': 'Mã nhà cung cấp đã tồn tại.'}}
 
 
 class IngredientForm(forms.ModelForm):
     minimum_stock=forms.DecimalField(label='Tồn tối thiểu',max_digits=14,decimal_places=3,min_value=0)
     class Meta:
         model=Ingredient
-        fields=('code','name','unit','minimum_stock','is_active')
+        fields=('code','name','unit','default_purchase_price','minimum_stock','is_active')
+        error_messages = {'code': {'unique': 'Mã nguyên liệu đã tồn tại. Vui lòng nhập mã khác.'}}
 
 
 class RecipeForm(forms.ModelForm):
+    quantity_required = forms.DecimalField(label='Định lượng mỗi suất', max_digits=12, decimal_places=3,
+                                           min_value=Decimal('0.001'))
+
     class Meta:
         model=RecipeIngredient
         fields=('menu_item','ingredient','quantity_required')
+        error_messages = {NON_FIELD_ERRORS: {
+            'unique_together': 'Nguyên liệu này đã có trong công thức của món.'}}
 
 
 class RequestForm(forms.Form):
@@ -65,7 +77,7 @@ class DocumentForm(RequestForm):
 
 
 class ReceiptForm(DocumentForm):
-    supplier=forms.ModelChoiceField(label='Nhà cung cấp',queryset=Supplier.objects.filter(is_active=True))
+    supplier=forms.ModelChoiceField(label='Nhà cung cấp',empty_label='Chọn nhà cung cấp',queryset=Supplier.objects.filter(is_active=True))
 
 
 class IssueForm(DocumentForm):
@@ -73,12 +85,26 @@ class IssueForm(DocumentForm):
 
 
 class StockLineForm(forms.Form):
-    ingredient=forms.ModelChoiceField(label='Nguyên liệu',queryset=Ingredient.objects.filter(is_active=True))
+    ingredient=forms.ModelChoiceField(label='Nguyên liệu',empty_label='Chọn nguyên liệu',queryset=Ingredient.objects.filter(is_active=True))
     quantity=forms.DecimalField(label='Số lượng (đơn vị của nguyên liệu)',max_digits=12,decimal_places=3,min_value=Decimal('0.001'))
 
 
 class ReceiptLineForm(StockLineForm):
-    unit_price=forms.DecimalField(label='Đơn giá',max_digits=12,decimal_places=2,min_value=0,initial=0)
+    unit_price=forms.DecimalField(label='Đơn giá',max_digits=12,decimal_places=2,min_value=0)
+
+
+class QuickReceiptForm(ReceiptForm, ReceiptLineForm):
+    date = forms.DateField(
+        label='Ngày nhập', initial=timezone.localdate, input_formats=['%d/%m/%Y', '%Y-%m-%d'],
+        widget=forms.DateInput(format='%d/%m/%Y', attrs={'placeholder': 'dd/mm/yyyy'}),
+    )
+    field_order = ('request_key', 'ingredient', 'quantity', 'supplier', 'unit_price', 'date', 'note')
+
+
+class StockCountForm(RequestForm):
+    ingredient = StockLineForm.base_fields['ingredient']
+    counted_stock = forms.DecimalField(label='Số lượng kiểm kê', max_digits=12, decimal_places=3, min_value=0)
+    reason = forms.CharField(label='Lý do điều chỉnh', max_length=250)
 
 
 class PaymentForm(RequestForm):
@@ -92,5 +118,5 @@ class CustomerPaymentForm(RequestForm):
 
 OrderLines=formset_factory(OrderLineForm,extra=1,min_num=1,validate_min=True,max_num=100,validate_max=True,absolute_max=100)
 QRSessionLines=formset_factory(OrderLineForm,extra=1,max_num=100,validate_max=True,absolute_max=100)
-ReceiptLines=formset_factory(ReceiptLineForm,extra=1,min_num=1,validate_min=True,max_num=100,validate_max=True,absolute_max=100)
+ReceiptLines=formset_factory(ReceiptLineForm,extra=0,can_delete=True,min_num=1,validate_min=True,max_num=100,validate_max=True,absolute_max=100)
 IssueLines=formset_factory(StockLineForm,extra=1,min_num=1,validate_min=True,max_num=100,validate_max=True,absolute_max=100)

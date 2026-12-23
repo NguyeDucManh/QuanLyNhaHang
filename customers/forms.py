@@ -7,6 +7,51 @@ from django.utils import timezone
 from .models import Booking, MenuItem, Area, RestaurantTable
 
 
+class AccountContactForm(forms.Form):
+    full_name = forms.CharField(
+        label='Họ và tên', required=False, max_length=301,
+        widget=forms.TextInput(attrs={'autocomplete': 'name'}),
+    )
+    email = forms.EmailField(
+        label='Thư điện tử', required=False, max_length=254,
+        widget=forms.EmailInput(attrs={'autocomplete': 'email'}),
+    )
+
+    def __init__(self, user, data=None):
+        self.user = user
+        self.legacy_parts = None
+        # Keep existing POST callers working while the page uses a single input.
+        if data is not None and 'full_name' not in data and ('first_name' in data or 'last_name' in data):
+            data = data.copy()
+            self.legacy_parts = (data.get('first_name', '').strip(), data.get('last_name', '').strip())
+            data['full_name'] = ' '.join(part for part in self.legacy_parts if part)
+        super().__init__(data, initial={'full_name': user.get_full_name(), 'email': user.email})
+
+    def clean_full_name(self):
+        name = ' '.join(self.cleaned_data['full_name'].split())
+        if self.legacy_parts is not None:
+            if max(map(len, self.legacy_parts)) > 150:
+                raise forms.ValidationError('Họ và tên quá dài.')
+            self.name_parts = self.legacy_parts
+        elif name == ' '.join(self.user.get_full_name().split()):
+            self.name_parts = self.user.first_name, self.user.last_name
+        elif len(name) <= 150 and (not self.user.last_name or ' ' not in name):
+            self.name_parts = name, ''
+        else:
+            boundary = min(151, len(name))
+            first, separator, last = name[:boundary].rpartition(' ')
+            last = last + name[boundary:]
+            if not separator or len(last) > 150:
+                raise forms.ValidationError('Họ và tên quá dài hoặc không thể tách thành hai phần hợp lệ.')
+            self.name_parts = first, last
+        return name
+
+    def save(self):
+        self.user.first_name, self.user.last_name = self.name_parts
+        self.user.email = self.cleaned_data['email']
+        self.user.save(update_fields=['first_name', 'last_name', 'email'])
+
+
 class CustomerRegistrationForm(UserCreationForm):
     first_name = forms.CharField(label="Họ và tên", max_length=100)
     email = forms.EmailField(label="Email")
@@ -44,7 +89,7 @@ class BookingForm(forms.ModelForm):
         data = super().clean()
         if data.get("date") and data.get("time"):
             from .booking_service import booking_window
-            booking_window(data["date"], data["time"])
+            booking_window(data["date"], data["time"], duration=data.get('duration'))
         return data
 
 
@@ -83,6 +128,7 @@ class AreaForm(forms.ModelForm):
     class Meta:
         model = Area
         fields = ('name', 'description', 'is_active')
+        error_messages = {'name': {'unique': 'Tên khu vực đã tồn tại.'}}
         widgets = {'description': forms.Textarea(attrs={'rows': 3})}
 
 
@@ -90,4 +136,5 @@ class RestaurantTableForm(forms.ModelForm):
     class Meta:
         model = RestaurantTable
         fields = ('area', 'code', 'capacity', 'status', 'is_active')
+        error_messages = {'code': {'unique': 'Mã bàn đã tồn tại.'}}
         widgets = {'capacity': forms.NumberInput(attrs={'min': 1})}

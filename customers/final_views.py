@@ -70,6 +70,56 @@ def self_test_face(request):
 
 @role_required('ADMIN','MANAGER')
 def chatbot_management(request):
-    from .ai.chatbot.answer_guard import NO_DATA
-    total=AIMessage.objects.count(); fallback=AIMessage.objects.filter(answer=NO_DATA).count()
-    return render(request,'admin/ai/chatbot_management.html',{'admin_page':'ai-chatbot','total':total,'fallback':fallback,'fallback_rate':fallback/total if total else None,'intents':AIMessage.objects.values('intent').annotate(count=Count('id')).order_by('-count'),'index':metadata('chatbot'),'evaluation':metadata('evaluation')})
+    from django.core.paginator import Paginator
+    from django.db.models import Max, Q, Subquery, OuterRef
+    from django.shortcuts import get_object_or_404
+    from .operations_views import parse_date
+    from .rbac import get_role
+    from .models import AIConversation
+
+    messages = AIMessage.objects.all()
+    for key, lookup in [('from', 'created_at__date__gte'), ('to', 'created_at__date__lte')]:
+        if day := parse_date(request.GET.get(key, '')):
+            messages = messages.filter(**{lookup: day})
+    can_read = get_role(request.user) == 'ADMIN'
+    conversations = AIConversation.objects.none()
+    if can_read:
+        conversations = AIConversation.objects.filter(user__isnull=False).exclude(
+            user__groups__name__in=['ADMIN', 'MANAGER', 'STAFF'],
+        ).exclude(user__is_superuser=True)
+        query = request.GET.get('q', '').strip()[:100]
+        if query:
+            conversations = conversations.filter(
+                Q(user__username__icontains=query) | Q(user__first_name__icontains=query)
+                | Q(user__last_name__icontains=query),
+            )
+        if request.headers.get('X-Popup-Fragment') == '1':
+            from django.http import Http404
+
+            selected = request.GET.get('conversation', '')
+            if not selected.isascii() or not selected.isdecimal() or len(selected) > 18:
+                raise Http404
+            conversation = get_object_or_404(conversations.select_related('user'), pk=int(selected))
+            pagination = Paginator(messages.filter(conversation=conversation).order_by('-created_at', '-pk'), 20)
+            response = render(request, 'admin/ai/_chat_history.html', {
+                'conversation': conversation, 'history_page': pagination.get_page(request.GET.get('history_page')),
+            })
+            response['X-Popup-Fragment'] = '1'
+            response['Cache-Control'] = 'private, no-store'
+            return response
+        latest = messages.filter(conversation_id=OuterRef('pk')).order_by('-created_at', '-pk')
+        conversations = conversations.select_related('user').annotate(
+            latest_text=Subquery(latest.values('question')[:1]),
+            message_count=Count('messages', filter=Q(messages__in=messages)),
+            last_at=Max('messages__created_at', filter=Q(messages__in=messages)),
+        ).filter(message_count__gt=0).order_by('-last_at', '-pk')
+    if not can_read and request.headers.get('X-Popup-Fragment') == '1':
+        from django.core.exceptions import PermissionDenied
+        raise PermissionDenied
+    response = render(request, 'admin/ai/chatbot_management.html', {
+        'admin_page': 'ai-chatbot', 'can_read': can_read,
+        'pagination': Paginator(conversations, 25).get_page(request.GET.get('page')),
+        'intents': messages.values('intent').annotate(count=Count('id')).order_by('-count', 'intent'),
+    })
+    response['Cache-Control'] = 'private, no-store'
+    return response

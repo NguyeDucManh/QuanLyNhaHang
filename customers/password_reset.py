@@ -29,9 +29,18 @@ class PasswordResetEmail(EmailMultiAlternatives):
 
 
 class RestaurantPasswordResetForm(PasswordResetForm):
+    workspace_roles = None
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields['email'].label = 'Email đã đăng ký'
+
+    def get_users(self, email):
+        from .rbac import get_role
+
+        for user in super().get_users(email):
+            if not self.workspace_roles or get_role(user) in self.workspace_roles:
+                yield user
 
     def send_mail(self, subject_template_name, email_template_name, context,
                   from_email, to_email, html_email_template_name=None):
@@ -59,11 +68,16 @@ class RateLimitedPasswordResetView(PasswordResetView):
     html_email_template_name = 'registration/password_reset_email.html'
 
     def form_valid(self, form):
+        from .login_workspace import request_roles
+
         email = form.cleaned_data['email'].strip().casefold()
         key = 'password-reset:' + sha256(email.encode()).hexdigest()
         if not cache.add(key, 1, timeout=60):
             return redirect(self.get_success_url())
         origin = urlsplit(settings.PASSWORD_RESET_ORIGIN)
+        if getattr(self.request, 'workspace_prefix', ''):
+            origin = urlsplit(self.request.build_absolute_uri('/'))
+        form.workspace_roles = request_roles(self.request)
         form.save(
             domain_override=origin.netloc, use_https=origin.scheme == 'https',
             token_generator=self.token_generator, from_email=self.from_email,
@@ -103,6 +117,9 @@ class RestaurantPasswordResetConfirmView(PasswordResetConfirmView):
 
     def dispatch(self, *args, **kwargs):
         response = super().dispatch(*args, **kwargs)
-        response['Referrer-Policy'] = 'no-referrer'
+        # Only the session-backed form needs to preserve Origin on its POST.
+        response['Referrer-Policy'] = (
+            'same-origin' if kwargs.get('token') == self.reset_url_token else 'no-referrer'
+        )
         response['X-Robots-Tag'] = 'noindex, nofollow'
         return response

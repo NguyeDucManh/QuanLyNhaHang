@@ -10,9 +10,9 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
-from .booking_service import lock_areas, overlapping_bookings
+from .booking_service import bookings_for_table, lock_areas, overlapping_bookings
 from .models import Booking, Order, RestaurantTable, TableServiceRequest
-from .order_service import ACTIVE_ORDER_STATUSES, create_order, open_order_from_booking, transition_order
+from .order_service import ACTIVE_ORDER_STATUSES, create_order, transition_order
 from .rbac import capability_required, get_role
 from .table_assignment_service import staff_table_ids
 
@@ -24,7 +24,7 @@ def pending():
 
 def holds(table):
     now = timezone.now()
-    return overlapping_bookings(now, now + timezone.timedelta(microseconds=1)).filter(table=table)
+    return bookings_for_table(overlapping_bookings(now, now + timezone.timedelta(microseconds=1)), table.pk)
 
 
 def can_request(table, user, token):
@@ -33,7 +33,7 @@ def can_request(table, user, token):
     # A cart that already belonged to an earlier order must not silently open a replacement.
     return (bool(token) and table.status != RestaurantTable.Status.OCCUPIED
             and not Order.objects.filter(table=table, status__in=ACTIVE_ORDER_STATUSES).exists()
-            and not holds(table).exclude(user=user, status=Booking.Status.CONFIRMED).exists())
+            and not holds(table).exists())
 
 
 @login_required
@@ -99,9 +99,7 @@ def decide(request, pk):
                         raise ValidationError('Bàn đang phục vụ. Vui lòng kiểm tra phiên hiện tại.')
                     bookings = list(holds(table)[:2])
                     if bookings:
-                        if len(bookings) != 1 or bookings[0].user_id != ticket.customer_id:
-                            raise ValidationError('Bàn thuộc đặt chỗ của khách khác.')
-                        order = open_order_from_booking(bookings[0].pk, actor=request.user)
+                        raise ValidationError('Bàn có đặt chỗ. Hãy xác nhận khách đã đến từ màn hình đặt bàn.')
                     else:
                         order = create_order(actor=request.user, items=[], request_key=ticket.request_key,
                                              customer=ticket.customer, table=table, order_type=Order.Type.DINE_IN,

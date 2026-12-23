@@ -9,7 +9,7 @@
 {% if restaurant.address %}<div><svg class="icon"><use href="#i-pin"/></svg><strong>Địa chỉ</strong><p>{{ restaurant.address }}</p></div>{% endif %}
 {% if restaurant %}<div><svg class="icon"><use href="#i-clock"/></svg><strong>Giờ mở cửa</strong><p>{{ restaurant.opening_time|time:'H:i' }} – {{ restaurant.closing_time|time:'H:i' }}</p></div>{% endif %}
 <div><svg class="icon"><use href="#i-calendar"/></svg><strong>Đặt bàn trực tuyến</strong><a href="{% url 'customer_booking' %}?view=new">Chọn bàn và giờ đến →</a></div>
-<div><svg class="icon"><use href="#i-chat"/></svg><strong>Hỗ trợ khách hàng</strong><a href="{% url 'chat' %}">Nhắn nhà hàng →</a>{% if footer_contact %}<p>{{ footer_contact }}</p>{% endif %}</div>
+<div><svg class="icon"><use href="#i-chat"/></svg><strong>Hỗ trợ khách hàng</strong>{% if footer_contact %}<p>{{ footer_contact }}</p>{% endif %}</div>
 </div></div></section>
 {% include 'customer/premium_dining_cta.html' %}</div></section>
 </div>

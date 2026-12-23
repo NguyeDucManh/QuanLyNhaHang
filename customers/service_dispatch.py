@@ -1,6 +1,5 @@
 """Allocate existing table assignments using roster and attendance records."""
 from collections import Counter
-import uuid
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -10,7 +9,6 @@ from django.db.models import Exists, F, OuterRef
 from django.utils import timezone
 
 from .booking_service import lock_areas
-from .business_service import lock_request
 from .employee_identity import operational_employees
 from .models import Attendance, Booking, BookingVisit, Order, RestaurantTable, TableServiceAssignment, WorkSchedule
 from .order_service import ACTIVE_ORDER_STATUSES
@@ -226,8 +224,8 @@ def booking_assignee(booking):
 
 @transaction.atomic
 def send_support_request(order_id, *, customer, payment=False):
-    from .chat_service import create_conversation, send_message
-    from .models import Message
+    from .audit_service import record
+    from .models import AuditLog
 
     if not enabled() or get_role(customer) != 'CUSTOMER':
         raise PermissionDenied
@@ -236,12 +234,9 @@ def send_support_request(order_id, *, customer, payment=False):
         pk=order_id, customer=customer, table__isnull=False, status__in=ACTIVE_ORDER_STATUSES).first()
     if not order or not order.table_qr_submissions.exists():
         raise PermissionDenied
-    subject = 'Yêu cầu thanh toán' if payment else 'Gọi nhân viên hỗ trợ'
-    content = f'{subject} · Bàn {order.table.code} · Đơn {order.order_number}'
-    key = uuid.uuid5(uuid.NAMESPACE_URL, f'restaurant-support:{order.pk}:{int(payment)}')
-    lock_request('order-support', key)
-    if Message.objects.filter(sender=customer, content=content,
-                              created_at__gte=timezone.now() - timezone.timedelta(minutes=2)).exists():
+    action = 'TABLE_PAYMENT_REQUESTED' if payment else 'TABLE_ASSISTANCE_REQUESTED'
+    if AuditLog.objects.filter(entity_type='Order', entity_id=str(order.pk), action=action,
+                               created_at__gte=timezone.now() - timezone.timedelta(minutes=2)).exists():
         return
     employee = current_assignee(order)
     recipient = employee.user_id if employee else next((user.pk for user in get_user_model().objects.filter(
@@ -249,7 +244,6 @@ def send_support_request(order_id, *, customer, payment=False):
         if get_role(user) in ('MANAGER', 'ADMIN')), None)
     if recipient is None:
         raise ValidationError('Chưa có nhân viên trực nhận yêu cầu. Vui lòng liên hệ tại quầy.')
-    conversation = create_conversation(actor=customer, recipient_id=recipient)
-    send_message(actor=customer, conversation_id=conversation.pk, content=content, request_key=uuid.uuid4())
+    record(action=action, entity=order, actor=customer, after={"recipient_id": recipient})
     from .realtime import notify_order_changed
     notify_order_changed(order.pk)

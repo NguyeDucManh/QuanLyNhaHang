@@ -17,7 +17,7 @@ from django.db import transaction
 from django.db.models import Exists, Q
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
-from django.urls import reverse
+from django.urls import get_script_prefix, reverse
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
@@ -53,13 +53,17 @@ def qr_origin():
 
 def qr_url(table):
     base = qr_origin()
-    return base + reverse('table_qr_scan', args=[table.qr_token]) if base and table.qr_token else ''
+    if not base or not table.qr_token:
+        return ''
+    path = reverse('table_qr_scan', args=[table.qr_token])
+    return base + '/' + path.removeprefix(get_script_prefix()).lstrip('/')
 
 
 def public_qr_connected(hostname):
     connection = HTTPSConnection(hostname, timeout=3)
     try:
-        connection.request('GET', reverse('health'), headers={'ngrok-skip-browser-warning': '1'})
+        path = '/' + reverse('health').removeprefix(get_script_prefix()).lstrip('/')
+        connection.request('GET', path, headers={'ngrok-skip-browser-warning': '1'})
         response = connection.getresponse()
         return response.status == 200 and json.loads(response.read(512)) == {'status': 'ok'}
     except (OSError, HTTPException, ValueError):
@@ -148,7 +152,8 @@ def usable_tables():
 
 @require_GET
 def scan(request, token):
-    if not usable_tables().filter(qr_token=token).exists():
+    table = usable_tables().filter(qr_token=token).first()
+    if not table:
         return render(request, 'customer/service_choice.html', {'page': 'booking', 'scan_help': True, 'qr_invalid': True}, status=404)
     if request.session.get('table_qr') != str(token):
         session_cart(request)
@@ -159,7 +164,11 @@ def scan(request, token):
         request.session['table_qr'] = str(token)
         request.session.pop('table_qr_order_id', None)
         clear_submitted_cart(request)
-    response = redirect('customer_menu')
+    if not request.user.is_authenticated and service_orders(table).filter(booking__isnull=False).exists():
+        from urllib.parse import urlencode
+        response = redirect(reverse('login') + '?' + urlencode({'next': reverse('customer_menu')}))
+    else:
+        response = redirect('customer_menu')
     response['Cache-Control'] = 'no-store'
     response['Referrer-Policy'] = 'no-referrer'
     return response
@@ -167,12 +176,15 @@ def scan(request, token):
 
 def service_orders(table):
     now = timezone.now()
-    from .booking_service import overlapping_bookings
-    holds = overlapping_bookings(now, now + timezone.timedelta(microseconds=1)).filter(table=table)
-    return Order.objects.filter(table=table, order_type=Order.Type.DINE_IN,
+    from .booking_service import bookings_for_table, overlapping_bookings
+    holds = bookings_for_table(overlapping_bookings(now, now + timezone.timedelta(microseconds=1)), table.pk)
+    return Order.objects.filter(order_type=Order.Type.DINE_IN,
                                 status__in=(Order.Status.CONFIRMED, Order.Status.PREPARING)).filter(
-        (Q(booking__isnull=True) & ~Exists(holds))
-        | Q(booking__status='CONFIRMED', booking__start_time__lte=now, booking__end_time__gt=now))
+        (Q(table=table, booking__isnull=True) & ~Exists(holds))
+        | Q(booking__status='CONFIRMED', booking__visit__state='CHECKED_IN',
+            booking__start_time__lte=now, booking_id__in=bookings_for_table(
+                Booking.objects.all(), table.pk,
+            ).values('pk'))).filter(invoice__isnull=True)
 
 
 def open_orders(table, user):
@@ -262,12 +274,20 @@ def table_context(request, *, checkout=False):
     if not table:
         return {'table_qr_inactive': True}
     context = {'qr_table': table}
+    if request.user.is_authenticated and request.user.is_active:
+        context['qr_current_order_id'] = open_orders(table, request.user).filter(
+            Q(booking__isnull=False) | Q(table_qr_submissions__isnull=False),
+        ).values_list('pk', flat=True).first()
     if checkout:
         context['qr_service_open'] = service_orders(table).exists()
     if checkout and request.user.is_authenticated and request.user.is_active:
         from .table_service_requests import can_request
-        orders = list(open_orders(table, request.user).values_list('pk', flat=True)[:2])
-        if demo_checkout(request.user):
+        matches = list(open_orders(table, request.user).values_list('pk', 'booking_id')[:2])
+        orders = [pk for pk, _ in matches]
+        from .table_service_requests import holds
+        booked = any(booking_id is not None for _, booking_id in matches)
+        protected_booking = service_orders(table).filter(booking__isnull=False).exists()
+        if demo_checkout(request.user) and not booked and not protected_booking and (orders or not holds(table).exists()):
             previous_order = request.session.get('table_qr_order_id')
             if previous_order is None or (len(orders) == 1 and previous_order == orders[0]):
                 context['qr_checkout'] = signed_checkout(request, token, orders[0] if len(orders) == 1 else None, auto=True)
@@ -343,8 +363,9 @@ def submit(request):
             auto = 'cart' in data
             if auto:
                 lock_request('table-qr-customer', uuid.uuid5(uuid.NAMESPACE_OID, str(request.user.pk)))
-            receipts = TableOrderSubmission.objects.filter(request_key=key, order__customer=request.user,
-                                                           order__table__qr_token=data['qr'])
+            receipts = TableOrderSubmission.objects.filter(request_key=key, order__customer=request.user).filter(
+                Q(table__qr_token=data['qr']) | Q(table__isnull=True, order__table__qr_token=data['qr']),
+            )
             if data['order'] is not None:
                 receipts = receipts.filter(order_id=data['order'])
             receipt = receipts.first()
@@ -352,7 +373,7 @@ def submit(request):
                 if data['key'] == request.session.get('table_qr_request'):
                     request.session['table_qr_order_id'] = receipt.order_id
                     clear_submitted_cart(request)
-                if auto:
+                if auto or (settings.TABLE_QR_AUTO_CONFIRM and receipt.order.booking_id):
                     return redirect('table_qr_confirmation', pk=key)
                 return redirect('table_qr_order', pk=receipt.order_id)
             lock_areas()
@@ -389,10 +410,12 @@ def submit(request):
                     lines.append(save_validated(OrderItem(order=order, **values)))
             if auto and cart_digest(request) != data['cart']:
                 raise ValidationError('Món hoặc giá vừa thay đổi. Vui lòng kiểm tra giỏ món rồi gửi lại.')
+            if order.status != Order.Status.PENDING:
+                from .inventory_service import validate_order_stock
+                validate_order_stock(lines)
             for line in lines:
-                if auto:
-                    line.extras = {**line.extras, 'qr_submission': str(key)}
-                    line.save(update_fields=['extras'])
+                line.extras = {**line.extras, 'qr_submission': str(key), 'service_table_code': table.code}
+                line.save(update_fields=['extras'])
                 if order.status != Order.Status.PENDING:
                     change_item_state(line, OrderItem.KitchenStatus.QUEUED)
             if auto:
@@ -401,7 +424,7 @@ def submit(request):
                                                    status=TableServiceRequest.Status.PENDING).update(
                     status=TableServiceRequest.Status.APPROVED, order=order)
             recalculate_totals(order)
-            TableOrderSubmission.objects.create(request_key=key, order=order)
+            TableOrderSubmission.objects.create(request_key=key, order=order, table=table)
             from .service_dispatch import dispatch_order
             dispatch_order(order.pk)
             notify_order_changed(order.pk)
@@ -412,7 +435,7 @@ def submit(request):
     else:
         request.session['table_qr_order_id'] = order.pk
         clear_submitted_cart(request)
-        if auto:
+        if auto or (settings.TABLE_QR_AUTO_CONFIRM and order.booking_id):
             return redirect('table_qr_confirmation', pk=key)
         messages.success(request, 'Đã gửi món vào hàng chờ của bếp.')
         return redirect('table_qr_order', pk=order.pk)
@@ -424,13 +447,24 @@ def submit(request):
 def order_status(request, pk):
     from .service_dispatch import current_assignee, enabled
 
-    order = get_object_or_404(Order.objects.select_related('table', 'invoice').filter(
-        customer=request.user, table_qr_submissions__isnull=False).distinct(), pk=pk)
+    order = get_object_or_404(Order.objects.select_related('table', 'invoice', 'booking__deposit').filter(
+        Q(table_qr_submissions__isnull=False) | Q(booking__visit__state='CHECKED_IN'),
+        customer=request.user).distinct(), pk=pk)
+    deposit = getattr(order.booking, 'deposit', None) if order.booking_id else None
+    invoice = getattr(order, 'invoice', None)
+    received = (deposit.amount if deposit and deposit.status == 'SUCCEEDED'
+                and not deposit.reconciliation_required else 0)
+    applied = (invoice.deposit_applied_amount if invoice else
+               min(order.total_amount, received))
+    balance_due = 0 if invoice and invoice.status == 'PAID' else (
+        invoice.balance_due if invoice else order.total_amount - applied)
+    scanned_table = usable_tables().filter(qr_token=request.session.get('table_qr')).first()
+    can_add = bool(scanned_table and open_orders(scanned_table, request.user).filter(pk=pk).exists())
     response = render(request, 'customer/table_qr_order.html', {'order': order,
                       'service_assignee': current_assignee(order),
-                      'service_dispatch_enabled': enabled(),
-                      'can_add': request.session.get('table_qr') == str(order.table.qr_token)
-                      and open_orders(order.table, request.user).filter(pk=pk).exists()})
+                      'service_dispatch_enabled': enabled(), 'qr_deposit_applied': applied,
+                      'qr_deposit_received': received, 'qr_balance_due': balance_due,
+                      'can_add': can_add})
     response['Cache-Control'] = 'no-store'
     return response
 
@@ -440,17 +474,19 @@ def order_status(request, pk):
 def confirmation(request, pk):
     from .service_dispatch import current_assignee, enabled
 
-    receipt = get_object_or_404(TableOrderSubmission.objects.select_related('order__table__area',
+    receipt = get_object_or_404(TableOrderSubmission.objects.select_related('table__area', 'order__table__area',
                                   'order__membership_discount'), pk=pk, order__customer=request.user)
     lines = list(receipt.order.items.filter(extras__qr_submission=str(pk)).order_by('pk'))
     if not lines:
         raise Http404
+    service_table = receipt.table or receipt.order.table
     response = render(request, 'customer/table_qr_confirmation.html', {
         'receipt': receipt, 'order': receipt.order, 'lines': lines,
+        'service_table': service_table,
         'service_assignee': current_assignee(receipt.order), 'service_dispatch_enabled': enabled(),
         'subtotal': sum(line.line_total for line in lines),
-        'can_add': request.session.get('table_qr') == str(receipt.order.table.qr_token)
-        and open_orders(receipt.order.table, request.user).filter(pk=receipt.order_id).exists(),
+        'can_add': request.session.get('table_qr') == str(service_table.qr_token)
+        and open_orders(service_table, request.user).filter(pk=receipt.order_id).exists(),
     })
     response['Cache-Control'] = 'no-store'
     return response
@@ -462,6 +498,9 @@ def request_support(request, pk):
     from .service_dispatch import send_support_request
 
     try:
+        order = get_object_or_404(Order.objects.select_related('table'), pk=pk, customer=request.user)
+        if order.booking_id and not open_orders(order.table, request.user).filter(pk=pk).exists():
+            raise ValidationError('Phiên phục vụ đã kết thúc hoặc chưa mở.')
         send_support_request(pk, customer=request.user, payment=request.POST.get('kind') == 'payment')
     except ValidationError as error:
         messages.error(request, ' '.join(error.messages))

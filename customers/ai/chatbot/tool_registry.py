@@ -143,10 +143,12 @@ def call(intent,query,memory,request):
     elif intent in ['MY_BOOKING','MY_ORDER_STATUS','MY_PAYMENT_STATUS']:
         if not authenticated: answer='Bạn cần đăng nhập để xem thông tin của mình.'
         else:
+            from customers.settled_sales import scope
+
             number=re.search(r'#\s*(\d+)',query)
             if intent=='MY_BOOKING': qs=Booking.objects.filter(user=user).order_by('-created_at'); label='Đặt bàn'
-            elif intent=='MY_ORDER_STATUS': qs=Order.objects.filter(customer=user).order_by('-created_at'); label='Đơn hàng'
-            else: qs=Invoice.objects.filter(order__customer=user).order_by('-created_at'); label='Hóa đơn'
+            elif intent=='MY_ORDER_STATUS': qs=scope(Order.objects.filter(customer=user), path='note').order_by('-created_at'); label='Đơn hàng'
+            else: qs=scope(Invoice.objects.filter(order__customer=user)).order_by('-created_at'); label='Hóa đơn'
             if number: qs=qs.filter(pk=int(number[1]))
             obj=qs.first()
             answer=f'{label} #{obj.pk}: {obj.get_status_display()}.' if obj else 'Không tìm thấy thông tin trong tài khoản của bạn.'
@@ -188,8 +190,28 @@ def call(intent,query,memory,request):
             answer = 'Chưa có lịch sử mua đủ điều kiện.' if authenticated else 'Bạn cần đăng nhập để xem lịch sử món đã gọi.'
     elif intent=='MENU_RECOMMENDATION':
         from customers.ai.menu_preferences import ALTERNATIVE, FLAVORS, preferences, verified_recommendations
+        from .normalization import MONEY_INVALID, MONEY_PROMPT, budget_attempt, budget_reply
+
         previous = memory.get('recommendation', {})
-        filters, unresolved = preferences(query, previous.get('filters'))
+        waiting = memory.get('awaiting_budget')
+        text = normalize(query)
+        price = budget_reply(query)
+        active_budget = waiting or 'ngan sach' in text or previous.get('filters', {}).get('max_price') is not None
+        bare_budget = active_budget and price is not None
+        base_filters = memory.get('budget_filters') if waiting else previous.get('filters')
+        filters, unresolved = (dict(base_filters or {}), []) if bare_budget else preferences(query, base_filters)
+        if bare_budget:
+            filters.update(max_price=price, max_exclusive=False)
+        explicit_limit = 'ngan sach' in text or bool(re.search(r'^(?:toi da|duoi|khong qua)\b', text))
+        has_new_limit = bare_budget or 'max_price' in price_entities(query)
+        if (waiting or explicit_limit or (active_budget and budget_attempt(query))) and not has_new_limit:
+            memory['awaiting_budget'] = True
+            memory['budget_filters'] = filters
+            invalid = bool(re.search(r'\d', text)) or (waiting and not explicit_limit)
+            return {'answer': MONEY_INVALID if invalid else MONEY_PROMPT,
+                    'tool': name, 'sources': [], 'menu_ids': []}
+        memory.pop('awaiting_budget', None)
+        memory.pop('budget_filters', None)
         more = bool(ALTERNATIVE.search(normalize(query)))
         shown = previous.get('shown', []) if filters == previous.get('filters') else []
         if unresolved:
@@ -202,14 +224,15 @@ def call(intent,query,memory,request):
             return {'answer': 'Giỏ món đang trống. Hãy chọn một món trước để tôi gợi ý món ăn kèm.',
                     'tool': name, 'sources': [], 'menu_ids': []}
         strategy = 'pairing' if pairing else 'popular' if 'ban chay' in text else 'personal'
-        if 'ngan sach' in text and 'max_price' not in filters:
-            return {'answer': 'Bạn muốn chi tối đa bao nhiêu? Ví dụ: ngân sách 500.000 đồng.',
-                    'tool': name, 'sources': [], 'menu_ids': []}
         skip = [*shown] if more else []
         if pairing:
             skip.extend(cart)
         meal = 'bua an day du' in text or bool(re.search(r'\b(?:hai|2) nguoi an\b', text))
+        budget_plan = 'max_price' in filters
+        if budget_plan:
+            meal = False
         rows = verified_recommendations(filters, user, skip=skip, limit=60 if meal else 3,
+                                        budget_plan=budget_plan,
                                         strategy=strategy, anchors=cart if pairing else (), cart=cart)
         if meal:
             from itertools import product
@@ -231,7 +254,7 @@ def call(intent,query,memory,request):
             labels.append('hải sản')
         if filters.get('max_price') is not None:
             bound = 'dưới' if filters.get('max_exclusive') else 'tối đa'
-            labels.append(f'{bound} {format_money(filters["max_price"])} ₫/phần')
+            labels.append(f'{bound} {format_money(filters["max_price"])} ₫')
         if filters.get('exclude'):
             labels.append('loại ' + ', '.join(filters['exclude']).replace('tom', 'tôm'))
         suffix = ' (' + ', '.join(labels) + ')' if labels else ''
@@ -243,7 +266,15 @@ def call(intent,query,memory,request):
             answer = (f'Gợi ý một phần mỗi món để dùng chung: khai vị, món chính, nước uống và tráng miệng. '
                       f'Tổng {format_money(sum(row["item"].price for row in rows))} ₫.' if rows else
                       'Chưa tìm được đủ bốn nhóm món theo yêu cầu và ngân sách. Bạn có thể điều chỉnh điều kiện.')
+        total = sum(row['item'].price for row in rows)
+        if budget_plan and rows:
+            answer = f'Gợi ý trong ngân sách{suffix}. Mỗi món 1 phần. Tổng {format_money(total)} đồng.'
         sources=[{'source_type':'MENU_ITEM','source_id':pk} for pk in ids]
-        return {'answer': answer, 'tool': name, 'sources': sources, 'menu_ids': ids,
+        result = {'answer': answer, 'tool': name, 'sources': sources, 'menu_ids': ids,
                 'recommendation_reasons': {row['item'].pk: row['reason'] for row in rows}}
+        if budget_plan:
+            result['entities'] = {'max_price': filters['max_price']}
+            result['plan_total'] = str(total)
+            result['quantities'] = {str(pk): 1 for pk in ids}
+        return result
     return {'answer':answer,'tool':name,'sources':sources,'menu_ids':ids}

@@ -60,3 +60,14 @@
   .staff-month-spacer { display: none; }
   .staff-month-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr)); }
 }
+
+.staff-workspace-v2 .work-group {
+  padding: clamp(14px, 2vw, 22px);
+  margin-bottom: 16px;
+}
+.staff-workspace-v2 .work-group-heading {
+  flex-wrap: wrap;
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+  gap: 10px;
+}

@@ -196,14 +196,31 @@ class InventoryTests(BusinessData,TestCase):
         with self.assertRaises(ValidationError): consume_order(order,self.admin)
         order.refresh_from_db(); self.assertEqual(order.status,'PREPARING'); self.assertFalse(StockMovement.objects.filter(order=order).exists())
 
+    def test_confirmation_combines_required_stock_across_menu_items(self):
+        self.import_stock(1)
+        for menu in (self.menu, self.second):
+            RecipeIngredient.objects.create(menu_item=menu, ingredient=self.fish,
+                                            quantity_required=Decimal('0.6'))
+        order = self.order(items=[{'menu_item': self.menu, 'quantity': 1},
+                                  {'menu_item': self.second, 'quantity': 1}])
+        with self.assertRaises(ValidationError) as failure:
+            transition_order(order.pk, 'CONFIRMED', actor=self.admin)
+        detail = ' '.join(failure.exception.messages)
+        for name in (self.menu.name, self.second.name, self.fish.name):
+            self.assertIn(name, detail)
+        order.refresh_from_db()
+        self.assertEqual(order.status, 'PENDING')
+        self.assertFalse(StockMovement.objects.filter(order=order).exists())
+
     def test_insufficient_recipe_stock_rolls_back_everything(self):
         self.import_stock(1)
         RecipeIngredient.objects.create(menu_item=self.menu,ingredient=self.fish,quantity_required=Decimal('.25'))
         RecipeIngredient.objects.create(menu_item=self.menu,ingredient=self.butter,quantity_required=Decimal('.02'))
         order=self.order()
-        with self.assertRaises(ValidationError): self.prepare(order)
+        with self.assertRaisesMessage(ValidationError, self.butter.name):
+            transition_order(order.pk, 'CONFIRMED', actor=self.admin)
         self.fish.refresh_from_db(); self.assertEqual(self.fish.current_stock,1)
-        order.refresh_from_db(); self.assertEqual(order.status,'PREPARING'); self.assertFalse(StockMovement.objects.filter(order=order).exists())
+        order.refresh_from_db(); self.assertEqual(order.status,'PENDING'); self.assertFalse(StockMovement.objects.filter(order=order).exists())
 
     def test_inactive_ingredient_blocks_explicit_consumption(self):
         self.import_stock(1); RecipeIngredient.objects.create(menu_item=self.menu,ingredient=self.fish,quantity_required='.25')
@@ -216,8 +233,11 @@ class InventoryTests(BusinessData,TestCase):
 
     def test_low_stock_includes_equal_threshold(self):
         self.import_stock(1); self.client.force_login(self.admin)
-        self.assertEqual(len(self.client.get('/management/stock-alerts/').context['rows']),2)
-        self.import_stock(1); self.assertEqual(len(self.client.get('/management/stock-alerts/').context['rows']),1)
+        url = '/management/stock-alerts/'
+        self.assertEqual(len(self.client.get(url, {'state': 'low'}).context['rows']), 2)
+        self.import_stock(1)
+        self.assertEqual(len(self.client.get(url, {'state': 'low'}).context['rows']), 1)
+        self.assertEqual(len(self.client.get(url).context['rows']), 2)
 
 
 class PaymentTests(BusinessData,TestCase):
@@ -371,6 +391,19 @@ class InventoryConcurrencyTests(BusinessData,TransactionTestCase):
             except ValidationError: return 'rejected'
             finally: connections.close_all()
         with ThreadPoolExecutor(max_workers=2) as executor: return list(executor.map(worker,[0,1]))
+
+    def test_two_orders_cannot_confirm_against_same_ingredient_stock(self):
+        self.import_stock(1)
+        RecipeIngredient.objects.create(menu_item=self.menu, ingredient=self.fish, quantity_required=Decimal('0.6'))
+        orders = [self.order(quantity=1), self.order(quantity=1)]
+        self.assertCountEqual(
+            self.race(lambda index, actor: transition_order(orders[index].pk, 'CONFIRMED', actor=actor)),
+            ['ok', 'rejected'],
+        )
+        self.fish.refresh_from_db()
+        self.assertEqual(self.fish.current_stock, 1)
+        self.assertEqual(Order.objects.filter(pk__in=[order.pk for order in orders], status='CONFIRMED').count(), 1)
+        self.assertFalse(StockMovement.objects.filter(movement_type='ORDER_USAGE').exists())
 
     def test_concurrent_issues_cannot_overdraw(self):
         self.assertEqual(connection.vendor,'postgresql'); self.import_stock(1); docs=[self.issue(1),self.issue(1)]

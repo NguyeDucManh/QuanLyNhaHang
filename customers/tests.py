@@ -267,7 +267,7 @@ class MenuDatabaseTests(SeedMenuMixin, TestCase):
         item = MenuItem.objects.get(pk=1)
         response = self.client.post('/management/menu/1/edit/', self.payload(item, price='310123.50', description='Mô tả từ database'))
         self.assertRedirects(response, '/management/#menu')
-        self.assertContains(self.client.get('/menu/1/'), '310.123,50')
+        self.assertContains(self.client.get('/menu/1/'), '310.124 VND')
         self.assertContains(self.client.get('/menu/1/'), 'Mô tả từ database')
         self.client.post('/cart/1/', {'price': '1'})
         self.assertContains(self.client.get('/cart/'), '620.247')

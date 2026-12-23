@@ -25,7 +25,7 @@ RESOURCES={
  'comboitem':(ComboItem,ComboItemForm,'combo-items','Thành phần combo',['combo','menu_item','quantity']),
  'restaurantinfo':(RestaurantInfo,RestaurantInfoForm,'restaurant-info','Thông tin nhà hàng',['name','address','phone','email','is_active']),
  'position':(Position,PositionForm,'positions','Chức vụ',['name','description','is_active']),
- 'employee':(Employee,EmployeeForm,'employees','Danh sách nhân viên',['employee_code','full_name','position','base_salary','employment_status','is_active']),
+ 'employee':(Employee,EmployeeForm,'employees','Danh sách nhân viên',['employee_code','full_name','position','employment_status','is_active']),
  'shift':(Shift,ShiftForm,'shifts','Ca làm việc',['name','start_time','end_time','required_staff','is_active']),
  'workschedule':(WorkSchedule,ScheduleForm,'schedules','Lịch làm việc',['employee','shift','work_date','start_at','end_at','status']),
  'attendance':(Attendance,AttendanceForm,'attendance','Chấm công',['employee','work_date','check_in_time','check_out_time','status','working_hours','confirmed_at']),
@@ -40,12 +40,14 @@ def nav_action(label,url,data=None): return {'label':label,'url':url,'post':data
 @capability_required('customers.view_workschedule')
 def schedule_calendar(request):
     from collections import Counter, defaultdict
-    from datetime import timedelta
+    from datetime import datetime, timedelta
     from django.utils.dateparse import parse_date
     from django.utils import timezone
 
     try:
-        selected = parse_date(request.GET.get('date', '')) or timezone.localdate()
+        raw_date = request.GET.get('date', '')
+        selected = (datetime.strptime(raw_date, '%d/%m/%Y').date() if '/' in raw_date
+                    else parse_date(raw_date)) or timezone.localdate()
     except ValueError:
         selected = timezone.localdate()
     monthly = request.GET.get('view') == 'month'
@@ -66,26 +68,46 @@ def schedule_calendar(request):
         if value.isascii() and value.isdecimal() and len(value) <= 18:
             filtered = filtered.filter(**{lookup: int(value)})
     grouped = defaultdict(list)
+    by_shift = defaultdict(list)
     for row in filtered:
         grouped[row.work_date].append(row)
+        by_shift[row.work_date, row.shift_id].append(row)
     employees = list(Employee.objects.filter(is_active=True, user__is_active=True).select_related(
         'position', 'user',
     ).order_by('full_name'))
-    cards = [employee for employee in employees if get_role(employee.user) in ('MANAGER', 'STAFF')]
-    employee_cards = []
-    for employee in cards:
+    def date_query(day):
         query = request.GET.copy()
-        query['employee'] = employee.pk
-        query['date'] = selected.isoformat()
-        employee_cards.append((employee, query.urlencode()))
+        query['date'] = day.isoformat()
+        return query.urlencode()
+
+    shift_rows = []
+    extra_shift_rows = []
+    if not monthly:
+        primary_names = ('ca sáng', 'ca chiều', 'ca tối')
+        by_name = {shift.name.strip().casefold(): shift for shift in shifts}
+        primary_shifts = [by_name.get(name) for name in primary_names]
+        def shift_row(name, shift):
+            cells = [
+                {'rows': by_shift[day, shift.pk], 'assigned': coverage[day, shift.pk],
+                 'missing': max(0, shift.required_staff - coverage[day, shift.pk])}
+                for day in days
+            ] if shift else [{} for day in days]
+            return (shift.name if shift else name.capitalize(), shift, cells)
+        shift_rows = [shift_row(name, shift) for name, shift in zip(primary_names, primary_shifts)]
+        extra_shift_rows = [shift_row(shift.name, shift) for shift in shifts if shift not in primary_shifts]
+    previous = (start - timedelta(days=1)).replace(day=1) if monthly else start - timedelta(days=7)
+    today = timezone.localdate()
     return render(request, 'admin/module07/schedule_calendar.html', {
-        'admin_page': 'schedules', 'start': start, 'after': after, 'monthly': monthly,
-        'days': [(day, grouped[day]) for day in days], 'employees': employees, 'employee_cards': employee_cards,
+        'admin_page': 'schedules', 'start': start, 'end': after - timedelta(days=1),
+        'selected': selected, 'monthly': monthly,
+        'days': [(day, grouped[day]) for day in days], 'employees': employees,
+        'shift_rows': shift_rows, 'extra_shift_rows': extra_shift_rows,
+        'previous_query': date_query(previous), 'today_query': date_query(today), 'next_query': date_query(after),
         'roles': Position.objects.filter(is_active=True), 'shifts': shifts,
-        'kpis': [('Ca cần phủ', required), ('Ca đủ người', covered), ('Ca thiếu', required-covered),
-                 ('Tỷ lệ phủ', f'{covered / required:.1%}' if required else '0%'),
-                 ('Giờ đã duyệt', round(sum((end-begin).total_seconds()/3600 for _, _, _, begin, end in approved), 1)),
-                 ('Nhân viên có ca', len({employee for _, _, employee, *_ in approved}))],
+        'kpis': [('Ca cần phủ', required, ''), ('Ca đủ người', covered, ''), ('Ca thiếu người', required-covered, ''),
+                 ('Tỷ lệ phủ', 100 * covered / required if required else 0, '%'),
+                 ('Giờ đã duyệt', sum((end-begin).total_seconds()/3600 for _, _, _, begin, end in approved), ' giờ'),
+                 ('Nhân viên có ca', len({employee for _, _, employee, *_ in approved}), '')],
     })
 
 
@@ -99,6 +121,26 @@ def resource_list(request,resource):
         query=Q()
         for field in stringfields: query|=Q(**{field+'__icontains':q})
         if stringfields: qs=qs.filter(query)
+    source_columns = columns
+
+    def cells(obj):
+        values = [getattr(obj, key) for key in source_columns]
+        if resource == 'attendance':
+            from .attendance_status import worked_time_label
+            def clock(value):
+                return timezone.localtime(value).strftime('%H:%M') if value else '—'
+            return [obj.employee, obj.work_date.strftime('%d/%m/%Y'), clock(obj.check_in_time),
+                    clock(obj.check_out_time), obj.get_status_display(), worked_time_label(obj.working_hours),
+                    timezone.localtime(obj.confirmed_at).strftime('%d/%m/%Y %H:%M') if obj.confirmed_at else '—']
+        if resource == 'employee':
+            policy = hr.employee_pay_policy(obj)
+            values.insert(3, f"{policy['rate']:,.0f}".replace(',', '.') + f" đ/{policy['unit']}")
+        return values
+
+    if resource == 'employee':
+        qs = qs.select_related('user')
+        columns = [*columns[:3], 'Mức lương hiện tại', *columns[3:]]
+
     def actions(obj):
         out=[]
         if has_capability(request.user,'customers.change_'+resource):
@@ -114,7 +156,7 @@ def resource_list(request,resource):
     tools=[nav_action('Thêm',reverse('module07_add',args=[resource]))] if has_capability(request.user,'customers.add_'+resource) else []
     if resource == 'workschedule':
         tools.append(nav_action('Lịch tuần / tháng', reverse('schedule_calendar')))
-    return list_page(request,page=page,title=title,headers=columns,queryset=qs,cells=lambda obj:[getattr(obj,key) for key in columns],actions=actions,tools=tools)
+    return list_page(request,page=page,title=title,headers=columns,queryset=qs,cells=cells,actions=actions,tools=tools)
 
 @transaction.atomic
 def save_resource(form,resource,actor):
@@ -170,67 +212,138 @@ def shift_registration(request):
     from datetime import timedelta
     from django.http import HttpResponseBadRequest
     from django.utils.dateparse import parse_date
-    from collections import Counter
-    from .ga_service import Seat, eligibility_issue, load_problem, shift_window
+    from .ga_service import MIN_REST_HOURS, Seat, eligibility_issue, load_problem, shift_window
     from .models import ShiftRegistration
 
-    def availability(day):
-        problem = load_problem(day, day, strict_roster=True, registered_only=True, limit_seats=False)
-        vacancies = Counter((seat.shift_id, seat.position_id) for seat in problem.seats)
-        return {
-            shift_id: (problem.shifts[shift_id], requirements[position], vacancies[shift_id, position],
-                       eligibility_issue(problem, Seat(day, shift_id, 0, *window, position),
-                                         employee.pk, {}, require_registration=False))
-            for (_, shift_id), window in problem.windows.items()
-            if (requirements := problem.requirements(day, shift_id))
-            and (position := employee.position_id if employee.position_id in requirements else None) in requirements
-        }
-
+    if get_role(request.user) == 'ADMIN':
+        return redirect('my_work')
     employee = get_object_or_404(Employee, user=request.user, is_active=True,
                                  employment_status='ACTIVE', position__is_active=True)
     today = timezone.localdate()
+    monday = today - timedelta(days=today.weekday())
     try:
-        day = parse_date((request.POST if request.method == 'POST' else request.GET).get('date', ''))
+        selected = parse_date(request.GET.get('week') or request.GET.get('date', ''))
     except ValueError:
-        day = None
+        selected = None
+    week = selected - timedelta(days=selected.weekday()) if selected else monday + timedelta(days=7)
+    week = min(max(week, monday), monday + timedelta(days=84))
+    days = [week + timedelta(days=index) for index in range(7)]
+
+    def slot(problem, day, shift):
+        requirements = problem.requirements(day, shift.pk)
+        position = employee.position_id if employee.position_id in requirements else None
+        required = requirements.get(position, 0)
+        approved = problem.coverage.get((day, shift.pk), set())
+        reserved = set(ShiftRegistration.objects.filter(
+            work_date=day, shift=shift, employee_id__in=problem.employees,
+            status__in=['PENDING', 'APPROVED', 'ASSIGNED', 'PUBLISHED'],
+        ).values_list('employee_id', flat=True))
+        occupied = sum(not position or problem.employees[pk].position_id == position for pk in approved | reserved)
+        windows = [shift_window(r.work_date, r.shift) for r in
+                   ShiftRegistration.objects.filter(employee=employee, work_date__range=(day-timedelta(days=7), day+timedelta(days=7)))
+                   .exclude(status='REJECTED').exclude(work_date=day, shift=shift).select_related('shift')
+                   if (r.employee_id, r.shift_id, r.work_date) not in
+                   {(employee.pk, key[1], key[0]) for key, people in problem.coverage.items() if employee.pk in people}]
+        start, end = shift_window(day, shift)
+        issue = eligibility_issue(problem, Seat(day, shift.pk, 0, start, end, position),
+                                  employee.pk, {employee.pk: windows}, require_registration=False)
+        own_approved = employee.pk in approved or WorkSchedule.objects.filter(
+            employee=employee, work_date=day, shift=shift, status='APPROVED').exists()
+        own_registration = ShiftRegistration.objects.filter(employee=employee, work_date=day, shift=shift).first()
+        registration_status = own_registration.status if own_registration else ''
+        status_label = {
+            'PENDING': 'Chờ duyệt',
+            'APPROVED': 'Đã duyệt',
+            'REJECTED': 'Từ chối',
+            'ASSIGNED': 'Đã phân ca',
+            'PUBLISHED': 'Đã công bố',
+        }.get(registration_status, '')
+        blocked = ('Ca đã công bố.' if own_approved else
+                   'Ca đã được đưa vào lịch nháp.' if registration_status == 'ASSIGNED' else
+                   'Ca đã bắt đầu.' if start <= timezone.now() else
+                   'Ca không mở cho chức vụ của bạn.' if not required else
+                   'Ca đã đủ người.' if occupied >= required else issue)
+        return dict(required=required, occupied=occupied, approved=own_approved, registered=own_registration is not None and registration_status != 'REJECTED',
+                    withdrawable=registration_status in ('PENDING', 'APPROVED') and not own_approved and start > timezone.now(),
+                    registration_status=registration_status, status_label=status_label,
+                    rejection_reason=own_registration.rejection_reason if own_registration else '',
+                    issue=issue, blocked=blocked, hours=(end-start).total_seconds()/3600,
+                    start=int(start.timestamp()), end=int(end.timestamp()), token=f'{day.isoformat()}:{shift.pk}')
+
     if request.method == 'POST':
+        from django.core.exceptions import ValidationError
         action = request.POST.get('action')
-        shift_id = request.POST.get('shift', '')
-        if (not day or not today <= day <= today + timedelta(days=90) or action not in ('join', 'withdraw')
-                or not shift_id.isascii() or not shift_id.isdecimal() or len(shift_id) > 18):
+        tokens = request.POST.getlist('slots')
+        if not tokens and request.POST.get('shift'):
+            tokens = [f"{request.POST.get('date', '')}:{request.POST.get('shift')}"]
+        if action not in ('join', 'withdraw') or not 0 < len(tokens) <= 100:
             return HttpResponseBadRequest('Đăng ký ca không hợp lệ.')
-        with transaction.atomic():
-            employee = get_object_or_404(Employee.objects.select_for_update(), pk=employee.pk, is_active=True,
-                                         employment_status='ACTIVE', position__is_active=True)
-            shift = get_object_or_404(Shift.objects.select_for_update(), pk=int(shift_id), is_active=True)
-            start, _ = shift_window(day, shift)
-            if start <= timezone.now():
-                return HttpResponseBadRequest('Ca đã bắt đầu.')
-            fields = {'employee': employee, 'shift': shift, 'work_date': day}
-            if action == 'join':
-                slot = availability(day).get(shift.pk)
-                if slot is None:
-                    return HttpResponseBadRequest('Ca này không mở đăng ký cho chức vụ của bạn.')
-                if not slot[2]:
-                    messages.info(request, 'Ca đã đủ người theo lịch đã duyệt.')
-                elif slot[3]:
-                    messages.error(request, slot[3])
-                else:
-                    ShiftRegistration.objects.get_or_create(**fields)
-                    messages.success(request, 'Đã gửi đăng ký ca. Xem lịch của tôi sau khi quản lý công bố.')
-            else:
-                ShiftRegistration.objects.filter(**fields).delete()
-                messages.success(request, 'Đã rút đăng ký ca.')
-        return redirect(f"{reverse('shift_registration')}?date={day.isoformat()}")
-    day = day if day and today <= day <= today + timedelta(days=90) else today + timedelta(days=1)
-    registered = set(ShiftRegistration.objects.filter(employee=employee, work_date=day).values_list('shift_id', flat=True))
-    slots = availability(day)
-    for shift in Shift.objects.filter(pk__in=registered - slots.keys(), is_active=True):
-        slots[shift.pk] = (shift, None, 0, None)
-    rows = [(shift, shift.pk in registered, required, missing, issue)
-            for shift, required, missing, issue in sorted(slots.values(), key=lambda slot: slot[0].start_time)
-            if shift_window(day, shift)[0] > timezone.now()]
-    return render(request, 'staff/shift_registration.html', {'staff_page': 'work', 'day': day, 'rows': rows})
+        try:
+            choices = sorted({(parse_date(token.split(':')[0]), int(token.split(':')[1])) for token in tokens})
+            if any(not day or not today <= day <= today + timedelta(days=90) for day, _ in choices):
+                raise ValueError
+        except (ValueError, TypeError, IndexError):
+            return HttpResponseBadRequest('Đăng ký ca không hợp lệ.')
+        try:
+            with transaction.atomic():
+                employee = get_object_or_404(Employee.objects.select_for_update(), pk=employee.pk, is_active=True)
+                shifts = {shift.pk: shift for shift in Shift.objects.select_for_update()
+                          .filter(pk__in=[pk for _, pk in choices], is_active=True).order_by('pk')}
+                for day, pk in choices:
+                    problem = load_problem(day, day, strict_roster=True, registered_only=True, limit_seats=False)
+                    if pk not in shifts or (day, pk) not in problem.windows:
+                        raise ValidationError('Ca này không mở đăng ký.')
+                    data = slot(problem, day, shifts[pk])
+                    fields = dict(employee=employee, shift_id=pk, work_date=day)
+                    if data['approved']:
+                        raise ValidationError('Ca đã công bố, vui lòng liên hệ quản lý.')
+                    if shift_window(day, shifts[pk])[0] <= timezone.now():
+                        raise ValidationError('Ca đã bắt đầu.')
+                    if action == 'withdraw':
+                        ShiftRegistration.objects.filter(**fields, status__in=['PENDING', 'APPROVED', 'REJECTED']).delete()
+                    elif not data['registered']:
+                        if not data['required'] or data['occupied'] >= data['required']:
+                            raise ValidationError('Ca đã đủ người hoặc không mở cho chức vụ của bạn.')
+                        if data['issue']:
+                            raise ValidationError(data['issue'])
+                        existing = ShiftRegistration.objects.select_for_update().filter(**fields).first()
+                        if existing:
+                            if existing.status == 'REJECTED':
+                                existing.status = 'PENDING'
+                                existing.rejection_reason = ''
+                                existing.reviewed_by = None
+                                existing.reviewed_at = None
+                                existing.save(update_fields=[
+                                    'status', 'rejection_reason', 'reviewed_by', 'reviewed_at', 'updated_at',
+                                ])
+                            else:
+                                raise ValidationError('Bạn đã đăng ký ca này.')
+                        else:
+                            ShiftRegistration.objects.create(**fields)
+        except ValidationError as exc:
+            messages.error(request, ' '.join(exc.messages))
+        else:
+            messages.success(request, 'Đã cập nhật đăng ký ca.')
+        return redirect(f"{reverse('shift_registration')}?week={choices[0][0].isoformat()}")
+
+    problem = load_problem(max(today, week), days[-1], strict_roster=True, registered_only=True, limit_seats=False)
+    # The weekly employee form shows the three regular shifts. The separate
+    # 24-hour rotation and its existing records remain available to management.
+    shifts_by_name = {shift.name.strip().casefold(): shift for shift in problem.shifts.values()}
+    rows = []
+    for name in ('Ca sáng', 'Ca chiều', 'Ca tối'):
+        shift = shifts_by_name.get(name.casefold())
+        cells = [
+            slot(problem, day, shift) if shift and (day, shift.pk) in problem.windows else
+            {'blocked': 'Ca đã qua.' if day < today else 'Ca chưa mở đăng ký ngày này.'}
+            for day in days
+        ]
+        rows.append((name, shift, cells))
+    return render(request, 'staff/shift_registration.html', {
+        'staff_page': 'work', 'week_days': days, 'week_start': week, 'week_end': days[-1], 'rows': rows,
+        'previous_week': week-timedelta(days=7) if week > monday else None, 'next_week': week+timedelta(days=7),
+        'minimum_rest': MIN_REST_HOURS,
+    })
 
 
 @role_required('STAFF','MANAGER','ADMIN')
@@ -251,9 +364,19 @@ def punch(request,pk):
     messages.info(request,'Vui lòng dùng trang chấm công để xác thực khuôn mặt FaceID.')
     return redirect('face_attendance')
 
+def prepare_payroll_display(payroll):
+    payroll.current_pay_policy = hr.employee_pay_policy(payroll.employee)
+    attendance = payroll.calculation_snapshot.get('attendance')
+    payroll.historical_shift_count = None if attendance is None else sum(
+        bool(row.get('in') and row['in'] != 'None' and row.get('out') and row['out'] != 'None'
+             and row.get('status') not in ('ABSENT', 'LEAVE'))
+        for row in attendance
+    )
+
+
 @capability_required('customers.view_payroll')
 def payroll_list(request):
-    qs=Payroll.objects.select_related('employee','period').order_by('-pk')
+    qs=Payroll.objects.select_related('employee__user','period').order_by('-pk')
     staff=get_role(request.user)=='STAFF'
     if staff:qs=qs.filter(employee__user=request.user)
     from django.db.models import Count, Sum
@@ -266,7 +389,7 @@ def payroll_list(request):
     def actions(x):
         out=[nav_action('Chi tiết',reverse('payroll_detail',args=[x.pk]))]
         if not staff and has_capability(request.user,'customers.change_payroll'):
-            if x.status=='DRAFT' and x.base_salary == x.employee.base_salary:
+            if x.status=='DRAFT' and (x.calculation_snapshot.get('policy') or x.base_salary == x.employee.base_salary):
                 out.append(nav_action('Duyệt',reverse('payroll_state',args=[x.pk]),{'state':'APPROVED'}))
             if x.status=='APPROVED': out.append(nav_action('Ghi nhận đã trả (thủ công)',reverse('payroll_state',args=[x.pk]),{'state':'PAID'}))
         return out
@@ -280,6 +403,8 @@ def payroll_list(request):
     can_batch = not staff and get_role(request.user) in ('ADMIN', 'MANAGER') and all(
         has_capability(request.user, f'customers.{action}_payroll') for action in ('add', 'change')
     )
+    for row in page:
+        prepare_payroll_display(row)
     query = request.GET.copy()
     query.pop('page', None)
     return render(request, 'admin/module07/payroll_dashboard.html', {
@@ -305,17 +430,21 @@ def payroll_calculate_batch(request):
                 work_date__range=(period.start_date, period.end_date),
                 confirmed_at__isnull=False, check_in_time__isnull=False, check_out_time__isnull=False,
             ).exclude(status__in=['ABSENT', 'LEAVE']).values('employee_id')
-            employees = list(Employee.objects.select_for_update().filter(pk__in=employee_ids).order_by('pk'))
+            confirmed_employee_ids = set(employee_ids.values_list('employee_id', flat=True))
+            employees = [employee for employee in Employee.objects.select_for_update(of=('self',)).select_related('user').filter(
+                Q(pk__in=employee_ids) | Q(is_active=True, employment_status='ACTIVE', user__is_active=True)
+            ).order_by('pk') if employee.pk in confirmed_employee_ids or get_role(employee.user) == 'ADMIN']
             existing = {row.employee_id: row for row in Payroll.objects.filter(
                 period=period, employee__in=employees,
             )}
             count = 0
             for employee in employees:
+                if get_role(employee.user) == 'ADMIN' and not hr.is_monthly_period(period):
+                    continue
                 row = existing.get(employee.pk)
                 if row and row.status != 'DRAFT':
                     continue
-                adjustments = {key: getattr(row, key) for key in ('allowance', 'bonus', 'deduction')} if row else {}
-                hr.calculate_payroll(employee.pk, period.pk, actor=request.user, **adjustments)
+                hr.calculate_payroll(employee.pk, period.pk, actor=request.user)
                 count += 1
         messages.success(request, f'Đã tính {count} phiếu lương nháp.')
     except ValidationError as exc:
@@ -332,38 +461,29 @@ def payroll_calculate(request):
         try: obj=hr.calculate_payroll(data.pop('employee').pk,data.pop('period').pk,actor=request.user,**data)
         except ValidationError as exc: form.add_error(None,exc)
         else: return redirect('payroll_detail',pk=obj.pk)
-    return render(request,'admin/module07/form.html',{'admin_page':'payroll','title':'Tính lương theo giờ công đã xác nhận','form':form,'back':reverse('payroll_list')})
+    return render(request,'admin/module07/form.html',{'admin_page':'payroll','title':'Tính lương theo giờ công đã xác nhận','form':form,'back':reverse('payroll_list'),
+        'pay_rates': (hr.HOURLY_PAY_RATE, hr.ADMIN_MONTHLY_PAY)})
 
 @login_required
 def payroll_detail(request,pk):
-    qs=Payroll.objects.select_related('employee','period')
-    management=get_role(request.user) in ('ADMIN','MANAGER') and has_capability(request.user,'customers.view_payroll')
+    qs=Payroll.objects.select_related('employee__user','period')
+    management=(request.GET.get('personal') != '1' and get_role(request.user) in ('ADMIN','MANAGER')
+                and has_capability(request.user,'customers.view_payroll'))
     if not management: qs=qs.filter(employee__user=request.user)
     obj=get_object_or_404(qs,pk=pk)
-    from decimal import Decimal
-    from django.utils.dateparse import parse_datetime
-    from .personnel_service import exact_hours
+    prepare_payroll_display(obj)
     from .models import AuditLog
+    from decimal import Decimal
     salary_change = None
-    if management and obj.base_salary != obj.employee.base_salary:
+    if management and not obj.calculation_snapshot.get('policy') and obj.base_salary != obj.employee.base_salary:
         salary_change = next((entry for entry in AuditLog.objects.filter(
             entity_type='Employee', entity_id=str(obj.employee_id),
         ).order_by('-created_at', '-pk') if entry.before_data.get('base_salary') is not None
             and entry.after_data.get('base_salary') is not None
             and Decimal(entry.before_data['base_salary']) != Decimal(entry.after_data['base_salary'])), None)
-    standard = Decimal(obj.calculation_snapshot.get('standard_hours', obj.period.standard_hours))
-    worked_days = {}
-    for entry in obj.calculation_snapshot.get('attendance', []):
-        start, finish = (parse_datetime(str(entry.get(key))) for key in ('in', 'out'))
-        if start and finish and timezone.is_aware(start) and timezone.is_aware(finish) and entry.get('status') not in ('ABSENT','LEAVE'):
-            day = timezone.localtime(start).date()
-            worked_days[day] = worked_days.get(day, Decimal(0)) + exact_hours(finish - start)
-    return render(request,'admin/module07/payroll.html' if management else 'staff/payroll.html' if get_role(request.user)=='STAFF' else 'customer/module07/payroll.html',
-                  {'payroll':obj,'standard_hours':standard,'hourly_rate':obj.base_salary / standard,'salary_change':salary_change,
+    return render(request,'admin/module07/payroll.html' if management else 'staff/payroll.html' if get_role(request.user) in ('STAFF','MANAGER','ADMIN') else 'customer/module07/payroll.html',
+                  {'payroll':obj,'salary_change':salary_change,
                    'can_approve_payroll': management and has_capability(request.user,'customers.change_payroll'),
-                   'income_parts':[('Lương trong ca', obj.earned_base), ('Tăng ca', obj.overtime_pay),
-                                   ('Phụ cấp', obj.allowance), ('Thưởng', obj.bonus)],
-                   'worked_days':sorted(worked_days.items()), 'max_daily_hours':max(worked_days.values(), default=1) or 1,
                    'payroll_history':qs.filter(employee=obj.employee).order_by('-period__start_date')[:24],
                    'admin_page':'payroll','staff_page':'payroll'})
 
@@ -386,9 +506,24 @@ def combo_cart(request,pk):
     session_cart(request)
     combo=get_object_or_404(Combo,pk=pk,is_active=True)
     cart=request.session.get('combo_cart',{}).copy()
+    previous_quantity=cart.get(str(pk),0)
     if request.POST.get('action')=='remove': cart.pop(str(pk),None)
     else: cart[str(pk)]=min(20,cart.get(str(pk),0)+1)
-    request.session['combo_cart']=cart
+    if request.POST.get('action') != 'remove':
+        from .cart_service import combined_cart_quantities
+        from .menu_service import validate_stock_quantities
+        try:
+            validate_stock_quantities(combined_cart_quantities(request, combo_cart=cart))
+        except ValidationError as exc:
+            messages.error(request, ' '.join(exc.messages))
+            if previous_quantity:
+                cart[str(pk)]=previous_quantity
+            else:
+                cart.pop(str(pk),None)
+        else:
+            request.session['combo_cart']=cart
+    else:
+        request.session['combo_cart']=cart
     if request.POST.get('return_to')=='booking_menu': return redirect('/menu/?from=booking')
     if request.POST.get('return_to')=='booking': return redirect('/booking/?view=new')
     return redirect('customer_cart')
@@ -400,7 +535,9 @@ def history(request,pk=None):
     from .membership_service import status as membership_status
     from .models import TableOrderSubmission
 
-    qs = Order.objects.filter(customer=request.user).select_related('table','invoice').prefetch_related(
+    from .settled_sales import scope
+
+    qs = scope(Order.objects.filter(customer=request.user), path='note').select_related('table','invoice').prefetch_related(
         'items__menu_item',
     ).annotate(from_qr=Exists(TableOrderSubmission.objects.filter(order_id=OuterRef('pk')))).order_by('-created_at', '-pk')
     if pk:
@@ -465,27 +602,55 @@ def review_create(request,pk):
     return redirect(reverse('reviews') + '?kind=dish') if request.POST.get('return_to') == 'reviews' else redirect('purchase_detail',pk=pk)
 
 def reviews(request):
-    if request.GET.get('kind', 'restaurant') == 'restaurant' and request.user.is_authenticated and has_capability(request.user, 'customers.view_review'):
+    management = request.user.is_authenticated and has_capability(request.user, 'customers.view_review')
+    if management:
+        from django.db.models import Avg, Count
         from .models import RestaurantReview
-        rows = RestaurantReview.objects.select_related('order__customer').order_by('-pk')
-        query = request.GET.get('q', '').strip()
+        from .operations_views import parse_date
+
+        dish = request.GET.get('kind') == 'dish'
+        rows = (Review.objects.select_related('customer', 'menu_item', 'order') if dish
+                else RestaurantReview.objects.select_related('order__customer')).order_by('-pk')
+        customer = 'customer' if dish else 'order__customer'
+        customer_choices = list(rows.order_by().filter(**{f'{customer}__isnull': False}).values(
+            customer, f'{customer}__first_name', f'{customer}__last_name', f'{customer}__username',
+        ).annotate(total=Count('pk')).order_by(f'{customer}__username'))
+        customer_choices = [
+            {'id': str(row[customer]), 'name': ' '.join(filter(None, (
+                row[f'{customer}__last_name'], row[f'{customer}__first_name'],
+            ))), 'username': row[f'{customer}__username'], 'total': row['total']}
+            for row in customer_choices
+        ]
+        selected_customer = request.GET.get('customer', '')
+        if selected_customer.isascii() and selected_customer.isdecimal() and len(selected_customer) <= 18:
+            rows = rows.filter(**{f'{customer}_id': int(selected_customer)})
         rating = request.GET.get('rating', '')
-        if query:
-            rows = rows.filter(Q(order__customer__username__icontains=query) | Q(comment__icontains=query))
         if rating in ('1', '2', '3', '4', '5'):
             rows = rows.filter(rating=rating)
-        return render(request, 'admin/restaurant/reviews.html', {'reviews': Paginator(rows, 25).get_page(request.GET.get('page')), 'can_moderate': has_capability(request.user,'customers.change_review')})
+        visibility = request.GET.get('visibility', '')
+        if visibility in ('shown', 'hidden'):
+            rows = rows.filter(is_visible=visibility == 'shown')
+        for param, lookup in (('from', 'created_at__date__gte'), ('to', 'created_at__date__lte')):
+            if value := parse_date(request.GET.get(param, '')):
+                rows = rows.filter(**{lookup: value})
+        counts = dict(rows.order_by().values('rating').annotate(total=Count('pk')).values_list('rating', 'total'))
+        pagination = Paginator(rows, 25).get_page(request.GET.get('page'))
+        return render(request, 'admin/restaurant/reviews.html', {
+            'admin_page': 'reviews', 'reviews': pagination, 'pagination': pagination, 'dish_reviews': dish,
+            'customer_choices': customer_choices, 'selected_customer': selected_customer,
+            'summary': rows.aggregate(average=Avg('rating'), total=Count('pk')),
+            'rating_counts': [(star, counts.get(star, 0)) for star in range(5, 0, -1)],
+            'can_moderate': has_capability(request.user, 'customers.change_review'),
+            'can_reply': get_role(request.user) == 'ADMIN' and has_capability(request.user, 'customers.change_review'),
+        })
     if request.GET.get('kind') != 'dish' and not (request.user.is_authenticated and has_capability(request.user,'customers.view_review')):
         return restaurant_reviews(request)
     from django.db.models import Avg, Count, Exists, OuterRef
     from .membership_service import eligible_invoices
-    management=request.user.is_authenticated and has_capability(request.user,'customers.view_review')
     qs=Review.objects.select_related('customer','menu_item','order').order_by('-pk')
     rating=request.GET.get('rating','')
     if rating in ('1','2','3','4','5'): qs=qs.filter(rating=rating)
     q=request.GET.get('q',''); qs=qs.filter(Q(menu_item__name__icontains=q)|Q(customer__username__icontains=q))
-    if management:
-        return list_page(request,page='reviews',title='Đánh giá',headers=['Khách','Đơn','Món','Rating','Bình luận','Hiển thị'],queryset=qs,cells=lambda x:[x.customer,x.order.order_number,x.menu_item,x.rating,x.comment,x.is_visible],actions=lambda x:[nav_action('Ẩn / Hiện',reverse('review_visibility',args=[x.pk]),{})] if has_capability(request.user,'customers.change_review') else [],filters={'name':'rating','choices':[(str(i),str(i)) for i in range(1,6)],'selected':rating})
     purchased = eligible_invoices()
     visible = qs.filter(is_visible=True).annotate(verified=Exists(purchased.filter(order_id=OuterRef('order_id'), order__customer_id=OuterRef('customer_id'))))
     counts = dict(visible.values('rating').annotate(total=Count('pk')).order_by().values_list('rating', 'total'))
@@ -544,7 +709,7 @@ def restaurant_reviews(request):
 def review_visibility(request,pk):
     with transaction.atomic():
         obj=get_object_or_404(Review.objects.select_for_update(),pk=pk); obj.is_visible=not obj.is_visible; obj.save(update_fields=['is_visible'])
-    return redirect('reviews')
+    return redirect(reverse('reviews') + '?kind=dish')
 
 
 @capability_required('customers.change_review')
@@ -557,6 +722,30 @@ def restaurant_review_visibility(request, pk):
         review.save(update_fields=['is_visible'])
     return redirect(reverse('reviews') + '?kind=restaurant')
 
+
+@require_POST
+@role_required('ADMIN')
+@capability_required('customers.change_review')
+def review_reply(request, pk, kind):
+    from .audit_service import record
+    from .models import RestaurantReview
+
+    reply = request.POST.get('reply', '').strip()
+    if not reply or len(reply) > 2000:
+        messages.error(request, 'Nhập phản hồi từ 1 đến 2.000 ký tự.')
+    else:
+        model = Review if kind == 'dish' else RestaurantReview
+        with transaction.atomic():
+            review = get_object_or_404(model.objects.select_for_update(), pk=pk)
+            before = review.reply
+            if before != reply:
+                review.reply = reply
+                review.save(update_fields=['reply'])
+                record(action='REVIEW_REPLIED', entity=review, actor=request.user,
+                       before={'reply': before}, after={'reply': reply})
+        messages.success(request, 'Đã lưu phản hồi.')
+    return redirect(reverse('reviews') + ('?kind=dish' if kind == 'dish' else ''))
+
 def about(request):
     return render(request,'customer/module07/about.html',{'restaurant':RestaurantInfo.objects.filter(is_active=True).first(),'page':'about'})
 
@@ -565,30 +754,41 @@ def reports(request):
     import csv
     from django.http import HttpResponse, HttpResponseBadRequest
     from django.utils.dateparse import parse_date
-    from .report_service import report_data
+    from .report_service import management_report_source, sales_report
 
+    today = timezone.localdate()
     try:
-        start = parse_date(request.GET.get('start', ''))
-        end = parse_date(request.GET.get('end', ''))
+        start, end = (parse_date(request.GET[key]) if request.GET.get(key) else today
+                      for key in ('start', 'end'))
     except ValueError:
-        return HttpResponseBadRequest('Ngày báo cáo không hợp lệ.')
-    if start and end and end < start:
-        return HttpResponseBadRequest('Ngày kết thúc phải từ ngày bắt đầu trở đi.')
-    sections = report_data(request.user, start=start, end=end)
+        start = end = None
+    if not start or not end or start > end:
+        return HttpResponseBadRequest('Chọn khoảng ngày báo cáo hợp lệ.')
+    source = management_report_source(request)
+    indicators, tables = sales_report(request.user, start, end, source=source)
     if request.GET.get('format') == 'csv':
         response = HttpResponse(content_type='text/csv; charset=utf-8')
         response['Content-Disposition'] = 'attachment; filename="smart-restaurant-report.csv"'
         response.write('\ufeff')
         writer = csv.writer(response)
-        writer.writerow(['Nhóm', 'Chỉ số', 'Giá trị'])
-        for title, rows in sections:
-            for label, value in rows:
-                safe_label = str(label)
-                if safe_label.lstrip().startswith(('=', '+', '-', '@')):
-                    safe_label = "'" + safe_label
-                writer.writerow([title, safe_label, value])
+        writer.writerow(['Từ ngày', 'Đến ngày'])
+        writer.writerow([start.strftime('%d/%m/%Y'), end.strftime('%d/%m/%Y')])
+        if indicators:
+            writer.writerow(['Chỉ tiêu', 'Giá trị'])
+            writer.writerows((label, value) for label, value, _ in indicators)
+        for title, headers, rows, _, _ in tables:
+            writer.writerow([])
+            writer.writerow([title])
+            writer.writerow(headers)
+            writer.writerows(rows)
         return response
-    return render(request,'admin/module07/reports.html',{'sections':sections,'admin_page':'reports'})
+    report_tables = [
+        (title, list(zip(headers, numeric)), [list(zip(row, numeric, currency)) for row in rows])
+        for title, headers, rows, numeric, currency in tables
+    ]
+    return render(request, 'admin/module07/reports.html', {
+        'indicators': indicators, 'report_tables': report_tables, 'includes_demo': source == 'combined', 'start': start, 'end': end, 'admin_page': 'reports',
+    })
 
 @login_required
 def chat(request,pk=None):

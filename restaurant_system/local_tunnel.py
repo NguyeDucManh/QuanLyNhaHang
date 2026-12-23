@@ -6,7 +6,7 @@ class LocalTunnel:
     customer_paths = frozenset({
         '', 'menu', 'login', 'register', 'logout', 'account', 'invoices', 'payments',
         'cart', 'booking', 'table-menu', 'membership', 'purchases', 'offers',
-        'recommendations', 'about', 'combos', 'reviews', 'chat', 'static',
+        'recommendations', 'about', 'combos', 'reviews', 'static',
         'favicon.ico', 'healthz', 'robots.txt',
     })
 
@@ -35,7 +35,7 @@ class LocalTunnel:
                 return await self.reject(scope, send, 400)
             path = scope['path'].strip('/')
             if scope['type'] == 'websocket':
-                if (not path.startswith(('ws/customer/', 'ws/chat/'))
+                if (not path.startswith('ws/customer/')
                         or headers[b'origin'] != [b'https://' + self.hostname]):
                     return await self.reject(scope, send, 404)
                 scope['scheme'] = 'wss'

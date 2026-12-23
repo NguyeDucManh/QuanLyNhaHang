@@ -41,6 +41,7 @@
         <h3>{{ review.menu_item.name }}</h3>
         <p><strong>{{ review.rating }}/5</strong>{% if review.verified %} · Đã mua hàng{% endif %}</p>
         <p>{{ review.comment }}</p>
+        {% if review.reply %}<p><strong>Phản hồi của nhà hàng</strong> · {{ review.reply|linebreaksbr }}</p>{% endif %}
         <small>{{ review.customer.first_name|default:"Khách hàng" }} · {{ review.created_at|date:"d/m/Y" }}</small>
       </article>
     {% empty %}<p>Chưa có đánh giá công khai.</p>{% endfor %}

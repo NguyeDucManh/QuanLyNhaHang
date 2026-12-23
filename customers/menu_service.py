@@ -1,5 +1,6 @@
-﻿"""Nguồn dữ liệu runtime: ORM PostgreSQL, không import catalog backup."""
-from decimal import Decimal
+"""Nguồn dữ liệu runtime: ORM PostgreSQL, không import catalog backup."""
+from collections import defaultdict
+from decimal import Decimal, ROUND_HALF_UP
 from django.core.exceptions import ValidationError
 from django.templatetags.static import static
 from django.contrib.staticfiles import finders
@@ -15,6 +16,13 @@ def format_money(value):
     return rendered.replace(',', '_').replace('.', ',').replace('_', '.')
 
 
+def format_vnd(value):
+    if value is None:
+        return 'Liên hệ'
+    amount = Decimal(str(value)).quantize(Decimal('1'), rounding=ROUND_HALF_UP)
+    return format_money(amount) + ' VND'
+
+
 def menu_items(include_unavailable=False):
     items = MenuItem.objects.select_related('category').all()
     if not include_unavailable:
@@ -22,16 +30,81 @@ def menu_items(include_unavailable=False):
     return items
 
 
-def serialize_item(item, for_admin=False):
+def recipe_stock():
+    from .ai.inventory_ai_service import pending_ingredient_usage
+    from .models import RecipeIngredient
+
+    recipes = defaultdict(list)
+    for line in RecipeIngredient.objects.select_related('ingredient', 'menu_item'):
+        recipes[line.menu_item_id].append(line)
+    pending, _ = pending_ingredient_usage(recipes, queued_only=True)
+    return recipes, pending
+
+
+def stock_warning(lines, pending, requested=None):
+    for line in lines:
+        available = max(0, line.ingredient.current_stock - pending.get(line.ingredient_id, 0))
+        required = line.quantity_required if requested is None else requested[line.ingredient_id]
+        if not line.ingredient.is_active or available < required:
+            return 'Không đủ nguyên liệu cho số lượng đã chọn. Vui lòng điều chỉnh giỏ hoặc chọn món khác.'
+    return ''
+
+
+def recipe_capacity(lines, pending):
+    lines = list(lines)
+    if not lines:
+        return None
+    capacities = []
+    for line in lines:
+        available = max(0, line.ingredient.current_stock - pending.get(line.ingredient_id, 0))
+        if not line.ingredient.is_active:
+            return 0
+        capacities.append(int(available // line.quantity_required))
+    return min(capacities)
+
+
+def validate_stock_quantities(quantities, recipes=None, pending=None):
+    """Check a proposed cart against stock left after existing order commitments."""
+    from collections import defaultdict
+
+    if recipes is None or pending is None:
+        current_recipes, current_pending = recipe_stock()
+        recipes = current_recipes if recipes is None else recipes
+        pending = current_pending if pending is None else pending
+    requested = defaultdict(Decimal)
+    ingredients = {}
+    names = defaultdict(set)
+    for menu_id, quantity in quantities.items():
+        for line in recipes.get(menu_id, ()):
+            requested[line.ingredient_id] += line.quantity_required * quantity
+            names[line.ingredient_id].add(line.menu_item.name)
+            ingredients[line.ingredient_id] = line.ingredient
+    errors = []
+    for ingredient_id, amount in requested.items():
+        ingredient = ingredients[ingredient_id]
+        available = max(0, ingredient.current_stock - pending.get(ingredient_id, 0))
+        if not ingredient.is_active or available < amount:
+            errors.append(
+                f'{", ".join(sorted(names[ingredient_id]))}: không đủ nguyên liệu '
+                f'{ingredient.name}; khả dụng {available:g} {ingredient.get_unit_display()}.'
+            )
+    if errors:
+        raise ValidationError(errors)
+
+
+def serialize_item(item, for_admin=False, *, warning='', capacity=None):
     available = item.is_available and item.category.is_active
+    orderable = available and capacity != 0
     image_path = item.image if item.image and finders.find(item.image) else 'ui/images/dish-placeholder.svg'
     data = {
         'id': item.pk, 'name': item.name, 'category': item.category.slug,
         'category_label': item.category.name, 'price': item.price,
-        'price_display': format_money(item.price) + ' ₫' if item.price is not None else 'Liên hệ',
+        'price_display': format_vnd(item.price),
         'image_path': item.image, 'image': static(image_path), 'description': item.description,
-        'is_available': item.is_available,
-        'status': 'Đang phục vụ' if available else 'Ngừng phục vụ',
+        'is_available': item.is_available, 'is_orderable': orderable,
+        'stock_capacity': capacity, 'stock_warning': warning,
+        'status': ('Ngừng phục vụ' if not available else
+                   'Hết nguyên liệu' if capacity == 0 else 'Đang phục vụ'),
     }
     if for_admin:
         data['edit_url'] = reverse('admin_menu_edit', args=[item.pk])
@@ -42,7 +115,15 @@ def serialize_item(item, for_admin=False):
 def get_dishes(include_unavailable=False):
     from django.db.models import Avg,Count,Q
     qs=menu_items(include_unavailable).annotate(public_rating=Avg('reviews__rating',filter=Q(reviews__is_visible=True)),public_review_count=Count('reviews',filter=Q(reviews__is_visible=True))).order_by('pk')
-    return [{**serialize_item(item, for_admin=include_unavailable),'rating':item.public_rating,'review_count':item.public_review_count} for item in qs]
+    recipes, pending = recipe_stock()
+    return [{
+        **serialize_item(
+            item, for_admin=include_unavailable,
+            warning=stock_warning(recipes.get(item.pk, ()), pending),
+            capacity=recipe_capacity(recipes.get(item.pk, ()), pending),
+        ),
+        'rating':item.public_rating,'review_count':item.public_review_count,
+    } for item in qs]
 
 
 def get_categories():
@@ -98,5 +179,5 @@ def booking_cart_preview(cart):
         line_total = item.price * quantity if item.price is not None else None
         if line_total is not None:
             total += line_total
-        rows.append({**dish, 'quantity': quantity, 'subtotal': format_money(line_total) + ' ₫' if line_total is not None else 'Liên hệ'})
+        rows.append({**dish, 'quantity': quantity, 'subtotal': format_vnd(line_total) if line_total is not None else 'Liên hệ'})
     return {'selected_food': rows, 'food_total': format_money(total), 'food_count': sum(quantities.values()), 'cart_errors': errors, 'has_cart': bool(cart)}

@@ -10,14 +10,14 @@
   {% if member %}<section class="loyalty-overview" aria-label="Thẻ và quyền lợi hiện tại">
     <article class="loyalty-card" data-tier="{{ member.tier }}">
       <div class="loyalty-brand"><img src="{% static 'ui/favicon.svg' %}" width="36" height="36" alt=""><span>Smart Restaurant<br>Loyalty Club</span></div>
-      <div class="loyalty-rank"><strong>{{ member.tier }}</strong>{% include 'customer/membership_emblem.html' with tier=member.tier only %}</div>
+      <div class="loyalty-rank"><strong>{{ member.tier_name }}</strong>{% include 'customer/membership_emblem.html' with tier=member.tier only %}</div>
       <div class="loyalty-holder"><span>{{ user.get_full_name|default:user.username }}</span><span><strong>{{ account.points_balance|default:0 }}</strong> điểm</span></div>
     </article>
     <article class="guest-panel">
       <h2>Quyền lợi của bạn</h2>
-      <p>Giảm <strong>{{ member.percent|floatformat:"-2" }}%</strong> theo chính sách hạng {{ member.tier }}.</p>{% if member.benefits %}<p>{{ member.benefits }}</p>{% endif %}
-      {% if member.next_tier %}<p>Còn <strong>{{ member.remaining|money }}</strong> để lên {{ member.next_tier }}.</p>
-      <label for="loyalty-progress">Tiến độ đến {{ member.next_tier }} · {{ member.progress|floatformat:2 }}%</label>
+      <p>Giảm <strong>{{ member.percent|floatformat:"-2" }}%</strong> theo chính sách hạng {{ member.tier_name }}.</p>{% if member.benefits %}<p>{{ member.benefits }}</p>{% endif %}
+      {% if member.next_tier %}<p>Còn <strong>{{ member.remaining|money }}</strong> để lên {{ member.next_tier_name }}.</p>
+      <label for="loyalty-progress">Tiến độ đến {{ member.next_tier_name }} · {{ member.progress|floatformat:2 }}%</label>
       <progress id="loyalty-progress" max="100" value="{{ member.progress|floatformat:'2u' }}">{{ member.progress|floatformat:2 }}%</progress>
       {% else %}<p><strong>Bạn đã đạt hạng cao nhất.</strong></p>{% endif %}
       <ol class="loyalty-milestones">{% for level in levels %}<li {% if level.current %}aria-current="step"{% endif %} data-reached="{{ level.reached|yesno:'yes,no' }}">{{ level.tier }}{% if level.benefits %}<p>{{ level.benefits }}</p>{% endif %}{% if member %}<small>{% if level.current %}Hiện tại{% elif level.reached %}Đã đạt{% else %}Chưa đạt{% endif %}</small>{% endif %}</li>{% endfor %}</ol>
@@ -29,10 +29,10 @@
     <div><dt>Chi tiêu đủ điều kiện</dt><dd>{{ member.spend|money }}</dd></div>
     <div><dt>Đơn đủ điều kiện</dt><dd>{{ member.orders }}</dd></div>
     <div><dt>Giảm giá hiện tại</dt><dd>{{ member.percent|floatformat:"-2" }}%</dd></div>
-    <div><dt>Hạng tiếp theo</dt><dd>{{ member.next_tier|default:'Hạng cao nhất' }}</dd></div>
+    <div><dt>Hạng tiếp theo</dt><dd>{{ member.next_tier_name|default:'Hạng cao nhất' }}</dd></div>
   </dl>
   {% endif %}<section aria-labelledby="loyalty-tiers"><h2 id="loyalty-tiers">Các hạng thành viên</h2><div class="loyalty-tiers">{% for level in levels %}
-    <article class="loyalty-card" data-tier="{{ level.tier }}"><div class="loyalty-brand"><img src="{% static 'ui/favicon.svg' %}" width="36" height="36" alt=""> Smart Restaurant</div><div class="loyalty-rank"><h3>{{ level.tier }}</h3>{% include 'customer/membership_emblem.html' with tier=level.tier only %}</div>
+    <article class="loyalty-card" data-tier="{{ level.tier }}"><div class="loyalty-brand"><img src="{% static 'ui/favicon.svg' %}" width="36" height="36" alt=""> Smart Restaurant</div><div class="loyalty-rank"><h3>{{ level.name }}</h3>{% include 'customer/membership_emblem.html' with tier=level.tier only %}</div>
       <p>Chi tiêu từ {{ level.minimum|money }}<br>Giảm {{ level.percent|floatformat:"-2" }}%</p>
       {% if level.benefits %}<p>{{ level.benefits }}</p>{% endif %}{% if member %}<small>{% if level.current %}Hạng hiện tại{% elif level.reached %}Đã đạt{% else %}Chưa đạt{% endif %}</small>{% endif %}
     </article>{% endfor %}</div></section>

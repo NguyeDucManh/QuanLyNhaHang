@@ -23,12 +23,12 @@ def customer_context(request):
         summary['inactive'] = summary['total'] - sum(summary[label] for label in ('available', 'occupied', 'maintenance'))
     from .module07_views import RESOURCES
     routes={page:reverse('module07_list',args=[resource]) for resource,(_,_,page,_,_) in RESOURCES.items()}
-    routes.update(payroll=reverse('payroll_list'),messages=reverse('chat'),reports=reverse('admin_reports'))
+    routes.update(payroll=reverse('payroll_list'),reports=reverse('admin_reports'))
     routes['booking-monitor'] = reverse('booking_monitor')
     routes['reviews']=reverse('reviews')
     routes.update({'categories':reverse('admin_categories'),'location-settings':reverse('location_settings'),'ai-chatbot':reverse('ai_chatbot_management')})
-    routes.update({key:reverse(route) for key,route in {'purchase-orders':'purchase_orders','food-cost':'food_cost','loyalty':'loyalty_management','audit-log':'audit_logs','waitlist':'waitlist_management'}.items()})
-    routes.update({'ai-schedule':reverse('ai_schedules'),'recommendation-demo':reverse('recommendation_demo'),'ai-dashboard':reverse('ai_dashboard'),'ai-forecast':reverse('ai_forecast'),'ai-inventory':reverse('ai_inventory'),'ai-faces':reverse('ai_faces')})
+    routes.update({key:reverse(route) for key,route in {'purchase-orders':'purchase_orders','loyalty':'loyalty_management','audit-log':'audit_logs','waitlist':'waitlist_management'}.items()})
+    routes.update({'ai-schedule':reverse('ai_schedules'),'recommendation-demo':reverse('recommendation_demo'),'ai-forecast':reverse('ai_forecast'),'ai-inventory':reverse('ai_inventory'),'ai-faces':reverse('ai_faces')})
     combo_cart=request.session.get('combo_cart',{})
     combo_count=sum(q for q in combo_cart.values() if isinstance(q,int) and not isinstance(q,bool) and 1<=q<=20) if isinstance(combo_cart,dict) else 0
     restaurant = RestaurantInfo.objects.filter(is_active=True).first()
@@ -46,9 +46,9 @@ def customer_context(request):
         "rbac_access": access, "table_summary": summary,
         "admin_identity": {"name": request.user.get_full_name() or request.user.username} if request.user.is_authenticated else {},
         'ai_navigation':[{'label':label,'url':routes[key]} for key,label,permission in [
-            ('ai-dashboard','Tổng quan AI','ai-dashboard'),('ai-forecast','Dự báo nhu cầu','ai-forecast'),
+            ('ai-forecast','Dự báo doanh thu','ai-forecast'),
             ('ai-inventory','Dự báo nguyên liệu','ai-inventory'),('ai-schedule','Xếp lịch tự động','ai-schedule'),
-            ('recommendation-demo','Gợi ý món ăn','recommendation-demo'),('ai-faces','Quản lý khuôn mặt','ai-faces'),
+            ('recommendation-demo','Gợi ý món ăn','recommendation-demo'),('ai-faces','Chấm công khuôn mặt','ai-faces'),
             ('ai-chatbot','Trợ lý nhà hàng','ai-dashboard')] if access.get(permission)],
         "admin_routes": {key: reverse(name) for key, name in {
             'home': 'admin_home', 'accounts': 'admin_accounts', 'areas': 'admin_areas', 'tables': 'admin_tables', 'bookings': 'admin_bookings',
@@ -81,7 +81,9 @@ def business_dashboard(request):
             orders.append({'id':order.pk,'order_number':order.display_number,'time':timezone.localtime(order.created_at).strftime('%H:%M'),'table':order.table.code if order.table else 'Mang đi',
                 'customer':order.customer.username if order.customer else 'Khách vãng lai','total':order.total_amount,'status':order.status,'url':reverse('admin_order_detail',args=[order.pk])})
     if access['view_payments'] and has_payment_permission(request):
-        paid=Payment.objects.filter(status='SUCCEEDED').exclude(invoice__order__note__startswith=Order.DEMO_TRANSACTION_PREFIX)
+        from .settled_sales import eligible_invoices
+
+        paid=Payment.objects.filter(status='SUCCEEDED', invoice__in=eligible_invoices(require_customer=False, source='real'))
         summary['revenue_today']=paid.filter(paid_at__date=today).aggregate(total=Sum('amount'))['total'] or 0
         summary['paid_invoices_today']=paid.filter(paid_at__date=today).values('invoice_id').distinct().count()
         daily={row['paid_at__date']:row['total'] for row in paid.filter(paid_at__date__gte=today-timedelta(days=29)).values('paid_at__date').annotate(total=Sum('amount'))}

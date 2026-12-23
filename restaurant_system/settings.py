@@ -19,10 +19,6 @@ from .environment import load_environment
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_environment(BASE_DIR / ".env")
-for _native_threads in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS'):
-    os.environ.setdefault(_native_threads, '1')
-TABLE_SERVICE_LIFECYCLE_ENABLED = os.environ.get('TABLE_SERVICE_LIFECYCLE_ENABLED', '').lower() in ('true', '1', 'yes')
-
 
 
 # =========================================================
@@ -35,10 +31,15 @@ ON_RENDER = os.environ.get('RENDER', '').lower() == 'true'
 DEBUG = os.environ.get('DJANGO_DEBUG', 'false' if ON_RENDER else 'true').lower() in ('true', '1', 'yes')
 TUNNEL_HOST = os.environ.get('DJANGO_TUNNEL_HOST', '').strip().lower()
 QUICK_TUNNEL = bool(re.fullmatch(r'[a-z0-9-]+\.trycloudflare\.com', TUNNEL_HOST))
+CLOUDFLARE_NAMED = (
+    os.environ.get('DJANGO_CLOUDFLARE_NAMED') == 'true'
+    and bool(re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}', TUNNEL_HOST))
+    and not TUNNEL_HOST.endswith(('.trycloudflare.com', '.ngrok-free.dev', '.ngrok-free.app'))
+)
 if TUNNEL_HOST and (DEBUG or ON_RENDER or not (
-    QUICK_TUNNEL or re.fullmatch(r'[a-z0-9-]+\.ngrok-free\.(dev|app)', TUNNEL_HOST)
+    QUICK_TUNNEL or CLOUDFLARE_NAMED or re.fullmatch(r'[a-z0-9-]+\.ngrok-free\.(dev|app)', TUNNEL_HOST)
 )):
-    raise ImproperlyConfigured('Local tunnel requires DEBUG=false and an exact ngrok or Cloudflare Quick Tunnel hostname.')
+    raise ImproperlyConfigured('Local tunnel requires DEBUG=false and an exact configured public hostname.')
 if ON_RENDER and DEBUG:
     raise ImproperlyConfigured('DJANGO_DEBUG must be false on Render.')
 
@@ -57,6 +58,10 @@ if ON_RENDER:
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https') if ON_RENDER else None
 SESSION_COOKIE_SECURE = not DEBUG
 CSRF_COOKIE_SECURE = not DEBUG
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = 'Lax'
+CSRF_COOKIE_HTTPONLY = False
+CSRF_COOKIE_SAMESITE = 'Lax'
 SECURE_SSL_REDIRECT = not DEBUG and not TUNNEL_HOST
 SECURE_CONTENT_TYPE_NOSNIFF = True
 SECURE_HSTS_SECONDS = 3600 if not DEBUG else 0
@@ -97,13 +102,16 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'customers.login_workspace.WorkspaceHttpPaths',
     'whitenoise.middleware.WhiteNoiseMiddleware',
     'customers.seo.IndexingMiddleware',
     "customers.presentation_middleware.OperationalLabelsMiddleware",
+    'customers.login_workspace.WorkspaceCookies',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'customers.login_workspace.LoginWorkspaceMiddleware',
     'customers.audit_service.AuditActorMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
@@ -179,6 +187,15 @@ if os.environ.get('DATABASE_URL'):
     )
     if DATABASES['default']['ENGINE'] != 'django.db.backends.postgresql':
         raise ImproperlyConfigured('DATABASE_URL must use PostgreSQL.')
+LOCAL_DEMO_PRIVATE_REPORTS = (
+    not ON_RENDER
+    and os.environ.get('LOCAL_DEMO_SALES', '').lower() == 'true'
+    and DATABASES['default']['NAME'] == 'smart_restaurant'
+    and DATABASES['default']['HOST'] in ('localhost', '127.0.0.1', '::1')
+    and not os.environ.get('DB_TEST_NAME')
+)
+LOCAL_DEMO_SALES = LOCAL_DEMO_PRIVATE_REPORTS and not TUNNEL_HOST
+
 if os.environ.get('DB_TEST_NAME'):
     if os.environ['DB_TEST_NAME'] == DATABASES['default']['NAME']:
         raise ImproperlyConfigured('DB_TEST_NAME must differ from the application database.')
@@ -240,7 +257,7 @@ STATICFILES_DIRS = [
 # =========================================================
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
-LOGIN_URL = 'login'
+LOGIN_URL = '/login/'
 
 
 # =========================================================

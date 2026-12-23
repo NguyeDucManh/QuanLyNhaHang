@@ -1,0 +1,24 @@
+{% extends 'index.html' %}
+{% load money %}
+{% block admin_title %}Tồn kho và cảnh báo{% endblock %}
+{% block admin_content %}
+<header class="module-heading"><div><h1>Tồn kho và cảnh báo</h1><p>Số dư của nguyên liệu đang hoạt động trong kho.</p></div><a class="view-button" href="{% url 'ai_inventory' %}?scope=operational">Dự báo nguyên liệu</a></header>
+<div class="business-actions order-kpis"><span>Tổng nguyên liệu <strong>{{ total }}</strong></span>{% for label, count in counts %}<span>{{ label }} <strong>{{ count }}</strong></span>{% endfor %}</div>
+<section class="panel" data-server-table-controls>
+<form class="resource-search" method="get">
+<label>Tìm nguyên liệu <input type="search" name="q" value="{{ query }}"></label>
+<label>Nhóm nguyên liệu <select name="group"><option value="">Tất cả nhóm</option>{% for choice in groups %}<option{% if choice == group %} selected{% endif %}>{{ choice }}</option>{% endfor %}</select></label>
+<label>Trạng thái <select name="state"><option value="">Tất cả trạng thái</option>{% for code,label in labels.items %}<option value="{{ code }}"{% if code == state %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+<button class="view-button">Lọc</button>
+</form>
+{% if not has_low %}<p role="status">Các nguyên liệu đang hoạt động đều trên mức tồn tối thiểu.</p>{% endif %}
+<div class="table-scroll" tabindex="0" aria-label="Bảng tồn kho"><table><thead><tr><th>Nguyên liệu</th><th>Đơn vị</th><th>Tồn hiện tại</th><th>Tồn tối thiểu</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
+<tbody>{% for row in pagination %}{% with item=row.ingredient %}<tr>
+<th scope="row">{{ item.name }}</th><td>{{ item.get_unit_display }}</td><td>{{ item.current_stock|vi_quantity }}</td><td>{{ item.minimum_stock|vi_quantity }}</td><td><span class="status" data-risk="{{ row.alert_state }}">{{ row.alert_label }}</span>{% if item.minimum_stock == 0 %}<small>Chưa thiết lập tồn tối thiểu.</small>{% if row.order_policy.minimum %}<small>Đề xuất {{ row.order_policy.minimum|vi_quantity }} {{ item.get_unit_display }}</small>{% endif %}{% endif %}</td>
+<td><div class="business-actions">
+{% if can_edit %}<a class="view-button" data-action-tone="edit" href="{% url 'business_edit' 'ingredient' item.pk %}">Sửa tồn tối thiểu</a>{% endif %}
+{% if can_purchase and row.recommended_purchase %}<a class="view-button" data-action-tone="add" href="{% url 'purchase_add' %}?ingredient={{ item.pk }}">Đề xuất nhập</a>{% endif %}
+</div></td></tr>{% endwith %}{% empty %}<tr><td colspan="6">Không có nguyên liệu phù hợp với bộ lọc.</td></tr>{% endfor %}</tbody></table></div>
+{% include 'admin/restaurant/_pagination.html' %}
+</section>
+{% endblock %}

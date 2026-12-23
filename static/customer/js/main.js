@@ -61,7 +61,7 @@ document.querySelectorAll('.add-form').forEach(form => {
       document.querySelectorAll("[data-booking-cart-count]").forEach(el => el.textContent = data.food_count);
       document.querySelectorAll("[data-booking-cart-total]").forEach(el => el.textContent = data.food_total + " \u20ab");
       document.querySelectorAll('[data-qr-cart-count]').forEach(el => el.textContent = data.food_count);
-      document.querySelectorAll('[data-qr-cart-total]').forEach(el => el.textContent = data.food_total + ' ₫');
+      document.querySelectorAll('[data-qr-cart-total]').forEach(el => el.textContent = data.food_total + ' VND');
       toast(data.message);
     } catch(error) {
       toast(error.message || 'Không thể kết nối. Vui lòng thử lại.');

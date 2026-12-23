@@ -1,7 +1,17 @@
 """Own-account attendance readiness; same time window as personnel_service.punch."""
 from django.utils import timezone
+from decimal import Decimal, ROUND_HALF_UP
 from .employee_identity import operational_employees
 from .models import WorkSchedule
+
+
+def worked_minutes(hours):
+    return int((Decimal(str(hours)) * 60).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+
+
+def worked_time_label(hours):
+    whole, minutes = divmod(worked_minutes(hours), 60)
+    return f'{whole} giờ {minutes} phút' if whole and minutes else f'{minutes} phút' if minutes else f'{whole} giờ'
 
 
 def punch_state(schedule,now=None):

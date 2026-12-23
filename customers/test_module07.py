@@ -13,7 +13,7 @@ from django.contrib.auth.models import User,Group
 from django.core.exceptions import ValidationError,PermissionDenied
 from django.core.management import call_command
 from django.db import transaction,IntegrityError,connections,connection
-from django.test import TestCase,TransactionTestCase,Client,RequestFactory
+from django.test import TestCase,TransactionTestCase,Client,RequestFactory, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from .test_business import BusinessData
@@ -52,6 +52,7 @@ class Module07Fixtures(BusinessData):
         values=dict(user=self.customer,name='Customer',phone='0912345678',date=timezone.localdate()+timedelta(days=2),time=time(18),guests=2,food_cart={str(self.menu.pk):2})
         values.update(extra); return create_booking(**values)
 
+@override_settings(MEMBERSHIP_DISCOUNTS_ENABLED=True)
 class Module07CommerceTests(Module07Fixtures,TestCase):
     @classmethod
     def setUpTestData(cls): cls.initialize()
@@ -90,11 +91,11 @@ class Module07CommerceTests(Module07Fixtures,TestCase):
         booking=self.reserve(food_cart={},combo_cart={str(combo.pk):2})
         self.assertEqual(booking.food_subtotal,Decimal('202.02')); self.assertEqual(booking.preorder_items.count(),3)
         combo.price=999; combo.name='Edited'; combo.save(); order=open_order_from_booking(booking.pk,actor=self.staff)
-        self.assertEqual(order.total_amount,Decimal('202.02')); self.assertEqual(order.items.first().extras['combo']['name'],'Combo')
+        self.assertEqual(order.subtotal,Decimal('202.02')); self.assertEqual(order.total_amount,Decimal('195.96')); self.assertEqual(order.items.first().extras['combo']['name'],'Combo')
         self.import_stock(5); RecipeIngredient.objects.create(menu_item=self.menu,ingredient=self.fish,quantity_required=Decimal('.25'))
         transition_order(order.pk,'CONFIRMED',actor=self.staff)
         for line in order.items.all():
-            transition_kitchen_item(order.pk,line.pk,'PREPARING',actor=self.staff); transition_kitchen_item(order.pk,line.pk,'READY',actor=self.staff)
+            transition_kitchen_item(order.pk,line.pk,'PREPARING',actor=self.admin); transition_kitchen_item(order.pk,line.pk,'READY',actor=self.admin)
         self.fish.refresh_from_db(); self.assertEqual(self.fish.current_stock,4)
     def test_combo_inactive_and_empty_rejected(self):
         combo=Combo.objects.create(name='Empty',price=1)
@@ -176,10 +177,17 @@ class Module07CommerceTests(Module07Fixtures,TestCase):
         self.assertEqual(client.get(url).context['summary']['average'], 5)
 
         review = RestaurantReview.objects.get(order=order)
+        reply = reverse('restaurant_review_reply', args=[review.pk])
+        self.assertEqual(client.post(reply, {'reply': 'Cảm ơn bạn'}).status_code, 403)
+        original_comment = review.comment
         moderation = reverse('restaurant_review_visibility', args=[review.pk])
         self.assertEqual(client.post(moderation).status_code, 403)
         admin = Client()
         admin.force_login(self.admin)
+        self.assertRedirects(admin.post(reply, {'reply': 'Cảm ơn bạn'}), url)
+        review.refresh_from_db()
+        self.assertEqual(review.comment, original_comment)
+        self.assertContains(client.get(url), 'Cảm ơn bạn')
         self.assertEqual(admin.get(moderation).status_code, 405)
         self.assertRedirects(admin.post(moderation), url + '?kind=restaurant')
         self.assertEqual(client.get(url).context['summary']['total'], 0)
@@ -201,6 +209,7 @@ class Module07CommerceTests(Module07Fixtures,TestCase):
         combo=Combo.objects.create(name='Test',price=1); ComboItem.objects.create(combo=combo,menu_item=self.menu,quantity=1)
         with self.assertRaises(IntegrityError),transaction.atomic(): ComboItem.objects.create(combo=combo,menu_item=self.menu,quantity=2)
 
+@override_settings(MEMBERSHIP_DISCOUNTS_ENABLED=True)
 class Module07PersonnelTests(Module07Fixtures,TestCase):
     @classmethod
     def setUpTestData(cls): cls.initialize()
@@ -250,15 +259,28 @@ class Module07PersonnelTests(Module07Fixtures,TestCase):
         schedule=self.approved_schedule(); attendance=self.manual_attendance(schedule)
         self.assertEqual(attendance.confirmed_by_id,self.manager.pk); self.assertEqual(attendance.working_hours,8)
         with self.assertRaises(IntegrityError),transaction.atomic(): Attendance.objects.filter(pk=attendance.pk).update(check_out_time=attendance.check_in_time)
-    def test_payroll_hours_overtime_allowance_bonus_deduction_snapshot(self):
+    def test_payroll_confirmed_hours_at_fixed_hourly_rate(self):
         attendance=self.manual_attendance(self.approved_schedule(),extra=2)
-        payroll=hr.calculate_payroll(self.employee.pk,self.period.pk,actor=self.manager,allowance=100000,bonus=50000,deduction=25000)
-        self.assertEqual((payroll.working_hours,payroll.overtime_hours),(8,2)); self.assertEqual(payroll.earned_base,800000); self.assertEqual(payroll.overtime_pay,300000)
-        self.assertEqual((payroll.gross_salary,payroll.net_salary),(1250000,1225000)); self.assertEqual(payroll.calculation_snapshot['attendance'][0]['id'],attendance.pk)
+        payroll=hr.calculate_payroll(self.employee.pk,self.period.pk,actor=self.manager)
+        self.assertEqual((payroll.working_hours,payroll.overtime_hours),(10,0)); self.assertEqual(payroll.earned_base,350000); self.assertEqual(payroll.overtime_pay,0)
+        self.assertEqual((payroll.gross_salary,payroll.net_salary),(350000,350000)); self.assertEqual(payroll.calculation_snapshot['attendance'][0]['id'],attendance.pk)
         self.assertEqual(hr.calculate_payroll(self.employee.pk,self.period.pk,actor=self.manager).pk,payroll.pk)
-    def test_batch_payroll_preserves_adjustments_and_approved_records(self):
+    def test_payroll_popup_and_print_show_same_hourly_facts(self):
+        self.manual_attendance(self.approved_schedule())
+        payroll = hr.calculate_payroll(self.employee.pk, self.period.pk, actor=self.manager)
+        client = Client()
+        client.force_login(self.manager)
+        for url in (reverse('payroll_list'), reverse('payroll_detail', args=[payroll.pk])):
+            response = client.get(url)
+            self.assertContains(response, 'Số ca đã làm')
+            self.assertContains(response, 'Đơn giá theo giờ')
+            self.assertContains(response, 'Số tiền đã thanh toán')
+            self.assertContains(response, 'Chưa thanh toán')
+            self.assertNotContains(response, 'Mức lương cơ sở từng áp dụng')
+
+    def test_batch_payroll_uses_fixed_rate_and_preserves_approved_records(self):
         self.manual_attendance(self.approved_schedule(), extra=2)
-        payroll = hr.calculate_payroll(self.employee.pk, self.period.pk, actor=self.manager, bonus=50000)
+        payroll = hr.calculate_payroll(self.employee.pk, self.period.pk, actor=self.manager)
         Employee.objects.filter(pk=self.employee.pk).update(base_salary=9000000)
         PayrollPeriod.objects.filter(pk=self.period.pk).update(standard_hours=200)
         client = Client()
@@ -268,13 +290,29 @@ class Module07PersonnelTests(Module07Fixtures,TestCase):
         client.force_login(self.manager)
         self.assertEqual(client.post(url, {'period': self.period.pk}).status_code, 302)
         payroll.refresh_from_db()
-        self.assertEqual((payroll.status, payroll.bonus, payroll.net_salary), ('DRAFT', 50000, 1150000))
-        with self.assertRaises(ValidationError):
-            hr.payroll_state(payroll.pk, 'APPROVED', actor=self.manager)
-        hr.payroll_state(payroll.pk, 'APPROVED', actor=self.manager, salary_evidence='Approved rate for this period')
+        self.assertEqual((payroll.status, payroll.bonus, payroll.net_salary), ('DRAFT', 0, 350000))
+        hr.payroll_state(payroll.pk, 'APPROVED', actor=self.manager)
         self.assertEqual(client.post(url, {'period': self.period.pk}).status_code, 302)
         payroll.refresh_from_db()
         self.assertEqual(payroll.status, 'APPROVED')
+
+    def test_admin_monthly_salary_has_no_attendance_requirement(self):
+        from calendar import monthrange
+
+        first = self.day.replace(day=1)
+        month = PayrollPeriod.objects.create(
+            name='Monthly administrator payroll', start_date=first,
+            end_date=first.replace(day=monthrange(first.year, first.month)[1]),
+        )
+        administrator = User.objects.create_superuser('monthly-admin', password='test-password')
+        employee = Employee.objects.create(
+            user=administrator, full_name='Administrator', employee_code='MONTHLY-ADMIN',
+            position=self.employee.position, hire_date=first,
+        )
+        payroll = hr.calculate_payroll(employee.pk, month.pk, actor=administrator)
+        self.assertEqual(payroll.net_salary, 13000000)
+        self.assertEqual(payroll.working_hours, 0)
+        self.assertEqual(payroll.calculation_snapshot['policy'], 'monthly')
 
     def test_payroll_unconfirmed_ignored_approval_freezes_edits(self):
         schedule=self.approved_schedule()
@@ -314,7 +352,7 @@ class Module07PersonnelTests(Module07Fixtures,TestCase):
         self.assertEqual(dict(sections['Kho — không cộng lẫn đơn vị'])['Tồn thấp'],2)
         self.prepare(Order.objects.get()); inv=issue_invoice(transition_order(Order.objects.get().pk,'COMPLETED',actor=self.staff).pk,actor=self.staff)
         payment=create_payment(invoice_id=inv.pk,actor=self.staff,payment_method='CASH',request_key=uuid.uuid4()); self.assertEqual(dict(dict(report_data(self.manager))['Doanh thu Payment SUCCEEDED'])['Thực thu'],0)
-        confirm_payment(payment.pk,actor=self.staff); self.assertEqual(dict(dict(report_data(self.manager))['Doanh thu Payment SUCCEEDED'])['Thực thu'],200)
+        confirm_payment(payment.pk,actor=self.staff); self.assertEqual(dict(dict(report_data(self.manager))['Doanh thu Payment SUCCEEDED'])['Thực thu'],194)
 
 class Module07ChatTests(Module07Fixtures,TestCase):
     @classmethod
@@ -324,12 +362,13 @@ class Module07ChatTests(Module07Fixtures,TestCase):
         msg=send_message(actor=self.staff,conversation_id=conv.pk,content='Hello',request_key=key)
         self.assertEqual(send_message(actor=self.staff,conversation_id=conv.pk,content='Hello',request_key=key).pk,msg.pk)
         with self.assertRaises(PermissionDenied): send_message(actor=self.customer,conversation_id=conv.pk,content='Spy',request_key=uuid.uuid4())
-        c=Client(); c.force_login(self.customer); self.assertEqual(c.get(reverse('chat_detail',args=[conv.pk])).status_code,404)
-        c.force_login(self.staff); self.assertContains(c.get(reverse('chat_detail',args=[conv.pk])),'Hello')
+        c=Client(); c.force_login(self.customer); self.assertEqual(c.get(f'/chat/{conv.pk}/').status_code,404)
+        c.force_login(self.staff); self.assertEqual(c.get(f'/chat/{conv.pk}/').status_code, 404)
+        self.assertEqual(Message.objects.get().content, 'Hello')
     def test_support_customer_staff_and_escape_content(self):
         conv=create_conversation(actor=self.customer,recipient_id=self.staff.pk); self.assertTrue(conv.is_support)
         send_message(actor=self.customer,conversation_id=conv.pk,content='<script>unsafe</script>',request_key=uuid.uuid4())
-        c=Client(); c.force_login(self.staff); self.assertContains(c.get(reverse('chat_detail',args=[conv.pk])),'&lt;script&gt;')
+        c=Client(); c.force_login(self.staff); self.assertEqual(c.get(f'/chat/{conv.pk}/').status_code, 404)
         self.assertEqual(create_conversation(actor=self.customer,recipient_id=self.staff.pk).pk,conv.pk)
     def test_customer_cannot_create_customer_chat_blank_or_fake_owner(self):
         other=User.objects.create_user('othercustomer')
@@ -337,20 +376,20 @@ class Module07ChatTests(Module07Fixtures,TestCase):
         conv=create_conversation(actor=self.manager,recipient_id=self.staff.pk)
         with self.assertRaises(ValidationError): send_message(actor=self.staff,conversation_id=conv.pk,content=' ',request_key=uuid.uuid4())
         c=Client(); c.force_login(self.staff)
-        self.assertEqual(c.post(reverse('chat_detail',args=[conv.pk]),{'content':'HTTP','request_key':uuid.uuid4(),'sender':self.customer.pk},HTTP_ACCEPT='application/json').status_code,201)
-        self.assertEqual(Message.objects.get().sender_id,self.staff.pk)
+        self.assertEqual(c.post(f'/chat/{conv.pk}/',{'content':'HTTP','request_key':uuid.uuid4(),'sender':self.customer.pk},HTTP_ACCEPT='application/json').status_code,404)
+        self.assertEqual(Message.objects.count(), 0)
     def test_csrf_post_only_message(self):
         conv=create_conversation(actor=self.manager,recipient_id=self.staff.pk)
         c=Client(enforce_csrf_checks=True); c.force_login(self.staff)
-        self.assertEqual(c.post(reverse('chat_detail',args=[conv.pk]),{'content':'x','request_key':uuid.uuid4()}).status_code,403)
+        self.assertEqual(c.post(f'/chat/{conv.pk}/',{'content':'x','request_key':uuid.uuid4()}).status_code,404)
         self.assertEqual(Message.objects.count(),0)
     def test_chat_older_history_pagination_keeps_ownership(self):
         conv=create_conversation(actor=self.manager,recipient_id=self.staff.pk)
         Message.objects.bulk_create([Message(conversation=conv,sender=self.staff,content=f'History {i}',request_key=uuid.uuid4()) for i in range(51)])
         c=Client();c.force_login(self.staff)
-        self.assertContains(c.get(reverse('chat_detail',args=[conv.pk])+'?page=2'),'History 0')
-        self.assertNotContains(c.get(reverse('chat_detail',args=[conv.pk])),'History 0')
-        c.force_login(self.customer);self.assertEqual(c.get(reverse('chat_detail',args=[conv.pk])+'?page=2').status_code,404)
+        self.assertEqual(c.get(f'/chat/{conv.pk}/?page=2').status_code, 404)
+        self.assertEqual(Message.objects.filter(conversation=conv).count(), 51)
+        c.force_login(self.customer);self.assertEqual(c.get(f'/chat/{conv.pk}/'+'?page=2').status_code,404)
 
 class Module07CartTransactionTests(Module07Fixtures,TransactionTestCase):
     def setUp(self): self.initialize()
@@ -408,25 +447,13 @@ class Module07SocketTests(Module07Fixtures,TransactionTestCase):
         headers=[(b'origin',origin)]
         if role: headers.append((b'cookie',('sessionid='+self.clients[role].cookies['sessionid'].value).encode()))
         return WebsocketCommunicator(application,f'/ws/chat/{self.conv.pk}/',headers=headers)
-    async def test_chat_two_participants_live_and_reconnect_history(self):
-        a=self.socket('staff');b=self.socket('manager'); self.assertTrue((await a.connect())[0]);self.assertTrue((await b.connect())[0])
-        msg=await database_sync_to_async(send_message)(actor=self.staff,conversation_id=self.conv.pk,content='Realtime',request_key=uuid.uuid4())
-        self.assertEqual((await a.receive_json_from())['conversation_id'],self.conv.pk);self.assertEqual((await b.receive_json_from())['type'],'chat.updated')
-        await a.disconnect(); a=self.socket();self.assertTrue((await a.connect())[0])
-        count=await database_sync_to_async(lambda:Message.objects.filter(conversation=self.conv).count())(); self.assertEqual(count,1)
-        await a.disconnect();await b.disconnect()
-    async def test_chat_nonparticipant_anonymous_origin_and_read_only(self):
-        for role in ('customer',None):
-            s=self.socket(role);self.assertFalse((await s.connect())[0]);await s.disconnect()
-        s=self.socket(origin=b'http://evil.example');self.assertFalse((await s.connect())[0]);await s.disconnect()
-        s=self.socket();self.assertTrue((await s.connect())[0]);await s.send_json_to({'content':'WS write'})
-        self.assertEqual((await s.receive_output())['code'],4400);await s.disconnect()
-        self.assertEqual(await database_sync_to_async(Message.objects.count)(),0)
-    async def test_chat_revoked_participation_closes_before_next_event(self):
-        s=self.socket();self.assertTrue((await s.connect())[0])
-        await database_sync_to_async(lambda:ConversationParticipant.objects.filter(conversation=self.conv,user=self.staff).delete())()
-        await database_sync_to_async(send_message)(actor=self.manager,conversation_id=self.conv.pk,content='Private',request_key=uuid.uuid4())
-        self.assertEqual((await s.receive_output())['code'],4403);await s.disconnect()
+    async def test_legacy_chat_socket_is_unrouted_for_all_roles(self):
+        for role in ('manager', 'staff', 'customer', None):
+            socket = self.socket(role)
+            with self.assertRaisesMessage(ValueError, 'No route found'):
+                await socket.connect()
+        self.assertEqual(await database_sync_to_async(Message.objects.count)(), 0)
+
     def test_chat_only_commit_rollback_no_message_event(self):
         with patch('customers.chat_service.broadcast') as broadcast:
             with self.assertRaises(RuntimeError),transaction.atomic():

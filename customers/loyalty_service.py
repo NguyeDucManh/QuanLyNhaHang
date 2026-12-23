@@ -34,7 +34,7 @@ def earn_invoice(invoice_id,*,actor=None):
     if get_assigned_role(order.customer) != 'CUSTOMER':
         return None
     from .membership_service import eligible_invoices, enabled, status
-    if enabled() and not eligible_invoices().filter(pk=invoice_id).exists():
+    if (enabled() or order.note.startswith(order.DEMO_TRANSACTION_PREFIX)) and not eligible_invoices().filter(pk=invoice_id).exists():
         return None
     if not invoice.payments.filter(status='SUCCEEDED').exists() and not (invoice.booking_deposit_id and invoice.booking_deposit.status=='SUCCEEDED' and invoice.balance_due==0): return None
     # Customer row serializes account creation and invoice retries across all payments.
@@ -43,15 +43,18 @@ def earn_invoice(invoice_id,*,actor=None):
     if old: return old
     divisor = Decimal(str(settings.LOYALTY_VND_PER_POINT))
     if not divisor.is_finite() or divisor <= 0: raise ValidationError('Cấu hình điểm không hợp lệ.')
-    points = int(invoice.total_amount // divisor)
+    member = status(order.customer_id) if enabled() else None
+    multiplier = member['points_multiplier'] if member else Decimal(1)
+    points = int((invoice.total_amount * multiplier) // divisor)
     account, _ = CustomerLoyalty.objects.get_or_create(customer_id=order.customer_id)
     account = CustomerLoyalty.objects.select_for_update().get(pk=account.pk)
     account.points_balance += points
     account.lifetime_points += points
-    account.tier = status(order.customer_id)['tier'] if enabled() else tier_for(account.lifetime_points)
+    account.tier = member['tier'] if member else tier_for(account.lifetime_points)
     save_validated(account)
+    actor = actor or order.created_by
     with audit_actor(actor):
-        return save_validated(LoyaltyTransaction(customer_id=order.customer_id,type='EARN',points=points,source_type='INVOICE',source_id=str(invoice.pk),actor=actor,note='Thanh toán hóa đơn thành công'))
+        return save_validated(LoyaltyTransaction(customer_id=order.customer_id,type='EARN',points=points,source_type='INVOICE',source_id=str(invoice.pk),actor=actor,note='Thanh toán hóa đơn mô phỏng' if order.note.startswith(order.DEMO_TRANSACTION_PREFIX) else 'Thanh toán hóa đơn thành công'))
 
 
 @transaction.atomic

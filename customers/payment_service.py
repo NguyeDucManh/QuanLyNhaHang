@@ -9,6 +9,34 @@ from .rbac import has_capability
 from .realtime import notify_invoice_changed, notify_order_changed
 
 
+def lock_checked_in_table(order_id):
+    order = Order.objects.filter(pk=order_id, booking__visit__state='CHECKED_IN').select_related('booking').first()
+    if order and order.table_id:
+        from .booking_service import lock_areas, lock_booking_tables
+        lock_areas()
+        order.refresh_from_db()
+        return tuple(lock_booking_tables(order.booking).values())
+    return ()
+
+
+def release_paid_table(tables):
+    for table in tables or ():
+        release_table_if_idle(table)
+
+
+def release_table_if_idle(table):
+    if not table or table.status != 'OCCUPIED':
+        return
+    from .order_service import ACTIVE_ORDER_STATUSES, unpaid_checked_in_orders
+    if (Order.objects.filter(table=table, status__in=ACTIVE_ORDER_STATUSES).exists()
+            or unpaid_checked_in_orders(table).exists()):
+        return
+    table.status = 'AVAILABLE'
+    table.save(update_fields=['status'])
+    from .booking_advanced_service import notify_floor_changed
+    notify_floor_changed()
+
+
 def require_payment_actor(actor, permission):
     if not has_capability(actor, 'customers.' + permission):
         raise PermissionDenied('Bạn chưa được cấp quyền thanh toán này.')
@@ -55,6 +83,7 @@ def request_cashier(order_id, *, actor):
 def issue_invoice(order_id, *, actor=None):
     if actor is not None:
         require_payment_actor(actor, 'add_invoice')
+    table = lock_checked_in_table(order_id)
     order=Order.objects.select_for_update().get(pk=order_id)
     if order.status!=Order.Status.COMPLETED:
         raise ValidationError('Chỉ xuất hóa đơn cho đơn đã hoàn thành.')
@@ -77,6 +106,7 @@ def issue_invoice(order_id, *, actor=None):
             if invoice.status=='PAID':
                 from .loyalty_service import earn_invoice
                 earn_invoice(invoice.pk,actor=actor)
+                release_paid_table(table)
     notify_invoice_changed(invoice.pk)
     notify_order_changed(order.pk)
     return invoice
@@ -146,7 +176,8 @@ def confirm_payment(payment_id,*,actor,successful=True,outcome=None):
     target=outcome or ('SUCCEEDED' if successful else 'FAILED')
     if target not in ('SUCCEEDED','FAILED','CANCELLED'):
         raise ValidationError('Kết quả xác nhận không hợp lệ.')
-    snapshot=Payment.objects.get(pk=payment_id)
+    snapshot=Payment.objects.select_related('invoice').get(pk=payment_id)
+    table = lock_checked_in_table(snapshot.invoice.order_id) if target == 'SUCCEEDED' else None
     invoice=Invoice.objects.select_for_update().get(pk=snapshot.invoice_id)
     payment=Payment.objects.select_for_update().get(pk=payment_id)
     if payment.status!=Payment.Status.PENDING:
@@ -173,5 +204,6 @@ def confirm_payment(payment_id,*,actor,successful=True,outcome=None):
     if target == 'SUCCEEDED':
         from .loyalty_service import earn_payment
         earn_payment(payment.pk, actor=actor)
+        release_paid_table(table)
     notify_invoice_changed(invoice.pk,payment.pk)
     return payment

@@ -1,6 +1,6 @@
 from datetime import time
 from django.core.exceptions import PermissionDenied
-from django.test import TestCase,Client
+from django.test import TestCase,Client,override_settings
 from django.urls import reverse
 from .test_module02 import BookingFixtures
 from .models import Booking,RestaurantTable
@@ -11,26 +11,28 @@ class CustomerBookingFlowTests(BookingFixtures,TestCase):
     @classmethod
     def setUpTestData(cls): cls.create_test_data()
 
-    def test_booking_without_deposit_and_cancel_releases_same_table(self):
+    @override_settings(BOOKING_DEPOSIT_REQUIRED=True)
+    def test_pending_deposit_and_cancel_releases_same_table(self):
         self.only_small()
         self.client.force_login(self.customer)
         payload={'name':'Khách','phone':'0912345678','date':self.day.isoformat(),'time':'18:00','guests':2,'selected_table':self.small.pk}
         response=self.client.post('/booking/',payload,follow=True)
         booking=Booking.objects.get()
-        self.assertEqual(booking.status,'CONFIRMED')
+        self.assertEqual(booking.status,'PENDING_DEPOSIT')
+        self.assertEqual(booking.deposit.amount, 200000)
         self.assertEqual(booking.table_id,self.small.pk)
         self.assertContains(response,'Mã đặt bàn')
-        self.assertNotContains(response,'Chờ thanh toán tiền cọc')
+        self.assertContains(response,'Chờ thanh toán tiền cọc')
         self.assertContains(response,'Hủy đặt bàn')
         self.assertContains(self.client.post('/booking/',payload),'Bàn đã chọn không còn phù hợp')
         self.assertEqual(Booking.objects.count(),1)
         url=reverse('customer_booking_cancel',args=[booking.pk])
-        self.assertRedirects(self.client.post(url,{'status':'COMPLETED','user':999}),reverse('customer_booking')+'?view=mine')
+        self.assertRedirects(self.client.post(url,{'status':'COMPLETED','user':999}),reverse('booking_deposit',args=[booking.pk]))
         booking.refresh_from_db(); self.assertEqual(booking.status,'CANCELLED')
         # Keep the original table in history; availability is interval-based.
         self.assertEqual(booking.table_id,self.small.pk)
         self.client.post('/booking/',payload)
-        self.assertEqual(Booking.objects.filter(status='CONFIRMED').get().table_id,self.small.pk)
+        self.assertEqual(Booking.objects.filter(status='PENDING_DEPOSIT').get().table_id,self.small.pk)
 
     def test_cannot_cancel_other_customers_booking(self):
         from django.contrib.auth.models import User

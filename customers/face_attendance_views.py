@@ -34,12 +34,22 @@ def simulation_verify(request):
 @role_required('STAFF', 'MANAGER', 'ADMIN')
 @require_GET
 def attendance_status(request):
-    from .attendance_status import attendance_context,punch_state
+    from .attendance_status import attendance_context, punch_state, worked_time_label
     state = attendance_context(request.user)
+    schedules = []
+    for row in state['schedules']:
+        start, end = timezone.localtime(row.start_at), timezone.localtime(row.end_at)
+        punch = punch_state(row)
+        schedules.append({'id': row.pk, 'label': f'{row.work_date:%d/%m/%Y} · {row.shift.name}',
+                          'window': f'{start:%H:%M} – {end:%H:%M}', 'shift': row.shift.name,
+                          'worked_time': worked_time_label(punch['worked_hours']), **punch})
     response = JsonResponse({'config': public_config(), 'schedule_status': state['schedule_status'],
-        'schedule_reason': state['schedule_reason'], 'schedules': [
-            {'id': row.pk, 'label': f'{timezone.localtime(row.start_at):%d/%m/%Y %H:%M} · {row.shift.name}',**punch_state(row)}
-            for row in state['schedules']], 'next_shift':f"{timezone.localtime(state['next_schedule'].start_at):%d/%m/%Y %H:%M} · {state['next_schedule'].shift.name}" if state['next_schedule'] else None})
+        'schedule_reason': state['schedule_reason'], 'schedules': schedules,
+        'next_shift': (
+            f"{state['next_schedule'].work_date:%d/%m/%Y} \u00b7 {state['next_schedule'].shift.name} \u00b7 "
+            f"{timezone.localtime(state['next_schedule'].start_at):%H:%M}\u2013"
+            f"{timezone.localtime(state['next_schedule'].end_at):%H:%M}"
+        ) if state['next_schedule'] else None})
     response['Vary'] = 'Cookie'
     return response
 

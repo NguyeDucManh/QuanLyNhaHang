@@ -39,6 +39,19 @@ class OperationData(BusinessData):
 
 
 class PurchaseTests(OperationData,TestCase):
+    def test_draft_update_never_receives_stock(self):
+        from .purchasing_service import revise_purchase_order
+
+        po = self.po()
+        revised = revise_purchase_order(po.pk, actor=self.admin, supplier=self.supplier,
+                                        items=[{'ingredient': self.fish, 'quantity': 2, 'unit_price': 10}])
+        self.assertEqual(revised.subtotal, 20)
+        self.assertEqual(revised.items.get().quantity_ordered, 2)
+        self.assertFalse(StockMovement.objects.exists())
+        transition_purchase_order(po.pk, 'SUBMITTED', actor=self.admin)
+        with self.assertRaises(ValidationError):
+            revise_purchase_order(po.pk, actor=self.admin, supplier=self.supplier, items=[])
+
     def test_create_backend_totals(self):
         po=self.po();self.assertEqual(po.subtotal,500);self.assertEqual(po.items.get().unit,'kg')
     def test_create_retry(self):
@@ -121,6 +134,28 @@ class FoodCostTests(OperationData,TestCase):
         self.recipe();self.import_stock();po=self.approved();receive_purchase_order(po.pk,actor=self.admin,items=[{'item_id':po.items.get().pk,'quantity':10,'unit_price':20}],request_key=uuid.uuid4(),date=timezone.localdate())
         self.assertEqual(calculate_food_cost(self.menu)['cost'],5)
 
+    def test_demo_price_is_labelled_and_never_overrides_confirmed_purchase(self):
+        from .models import DemoIngredientCost
+
+        self.recipe()
+        demo_receipt = self.receipt(items=[{'ingredient': self.fish, 'quantity': 10, 'unit_price': 0}])
+        confirm_document(demo_receipt.pk, kind='receipt', actor=self.admin)
+        reference = DemoIngredientCost.objects.create(
+            ingredient=self.fish, unit=self.fish.unit, unit_price=12,
+            reference_url='https://example.com/reference', basis='Demo test',
+            observed_on=timezone.localdate(),
+        )
+        with self.settings(LOCAL_DEMO_SALES=False):
+            self.assertIsNone(calculate_food_cost(self.menu)['cost'])
+        with self.settings(LOCAL_DEMO_SALES=True):
+            estimate = calculate_food_cost(self.menu)
+            self.assertEqual(estimate['cost'], Decimal('3'))
+            self.assertEqual(estimate['contributions'][0]['reference'], reference)
+            self.import_stock()
+            confirmed = calculate_food_cost(self.menu)
+            self.assertEqual(confirmed['cost'], Decimal('1.25'))
+            self.assertIsNone(confirmed['contributions'][0]['reference'])
+
 
 class LoyaltyTests(OperationData,TestCase):
     def payment(self):
@@ -136,9 +171,22 @@ class LoyaltyTests(OperationData,TestCase):
     def test_cancelled_order_no_points(self):
         payment=self.payment();Order.objects.filter(pk=payment.invoice.order_id).update(status='CANCELLED');confirm_payment(payment.pk,actor=self.admin)
         self.assertFalse(CustomerLoyalty.objects.exists())
-    @override_settings(LOYALTY_VND_PER_POINT=1,LOYALTY_TIERS=[('MEMBER',0),('SILVER',100),('GOLD',500),('VIP',1000)])
+    @override_settings(MEMBERSHIP_DISCOUNTS_ENABLED=True, LOYALTY_VND_PER_POINT=1)
     def test_tier_upgrade(self):
-        confirm_payment(self.payment().pk,actor=self.admin);self.assertEqual(self.customer.loyalty.tier,'SILVER')
+        from .membership_models import default_tiers
+        from .models import MembershipPolicy
+        from .membership_service import status
+
+        tiers = default_tiers()
+        tiers[1]['minimum'] = '200'
+        MembershipPolicy.objects.create(tiers=tiers)
+        self.assertEqual(status(self.customer.pk)['percent'], 3)
+        payment = self.payment()
+        confirm_payment(payment.pk, actor=self.admin)
+        self.assertEqual(self.customer.loyalty.points_balance, 200)
+        self.assertEqual(self.customer.loyalty.tier, 'SILVER')
+        self.assertEqual(status(self.customer.pk)['percent'], 5)
+        self.assertEqual(status(self.customer.pk)['spend'], 200)
     def test_adjust_permission(self):
         with self.assertRaises(PermissionDenied): adjust_points(self.customer.pk,actor=self.staff,points=2,reason='Test',request_key=uuid.uuid4())
     def test_adjust_reason_balance_and_retry(self):
@@ -153,6 +201,32 @@ class LoyaltyTests(OperationData,TestCase):
 
 
 class AdvancedBookingTests(OperationData,TestCase):
+    def test_walk_in_waitlist_has_no_account_or_deposit_and_reserves_once(self):
+        self.client.force_login(self.admin)
+        self.table.status = 'OCCUPIED'
+        self.table.save(update_fields=['status'])
+        future = timezone.localtime() + timedelta(days=1)
+        response = self.client.post(reverse('waitlist_management'), {
+            'name': 'Khách vãng lai', 'phone': '0912345678', 'date': future.date().isoformat(),
+            'time': future.strftime('%H:%M'), 'guests': 2, 'consent': 'on', 'request_key': str(uuid.uuid4()),
+        })
+        self.assertEqual(response.status_code, 302)
+        row = BookingWaitlist.objects.get(customer=None)
+        action = reverse('waitlist_action', args=[row.pk])
+        self.client.post(action, {'action': 'convert'})
+        row.refresh_from_db()
+        self.assertEqual(row.status, 'WAITING')
+        self.table.status = 'AVAILABLE'
+        self.table.save(update_fields=['status'])
+        self.client.post(action, {'action': 'offer'})
+        for _ in range(2):
+            self.client.post(action, {'action': 'convert'})
+        row.refresh_from_db()
+        self.assertEqual(row.status, 'CONVERTED')
+        self.assertIsNone(row.booking.user_id)
+        self.assertFalse(hasattr(row.booking, 'deposit'))
+        self.assertEqual(Booking.objects.count(), 1)
+
     def test_waitlist_customer_to_management_and_back(self):
         self.table.status = 'MAINTENANCE'
         self.table.save(update_fields=['status'])
@@ -233,6 +307,8 @@ class AdvancedBookingTests(OperationData,TestCase):
         from .booking_service import transition_booking
         b=self.booking()
         with patch('customers.booking_advanced_service.timezone.now',return_value=b.start_time+timedelta(minutes=1)): mark_arrival(b.pk,actor=self.admin,state='CHECKED_IN')
+        from .order_service import transition_order
+        transition_order(b.service_order.pk, 'CANCELLED', actor=self.admin)
         transition_booking(b.pk,'COMPLETED')
         b.table.refresh_from_db();self.assertEqual(b.table.status,'AVAILABLE')
 
@@ -255,8 +331,9 @@ class AuditAndViewsTests(OperationData,TestCase):
     def test_management_pages(self):
         self.client.force_login(self.admin)
         po=self.approved();b=self.booking()
-        for name,args in [('purchase_orders',[]),('purchase_add',[]),('purchase_order_detail',[po.pk]),('supplier_prices',[]),('food_cost',[]),('audit_logs',[]),('loyalty_management',[]),('waitlist_management',[]),('booking_operations',[b.pk]),('table_history',[self.table.pk]),('staff_home',[])]:
+        for name,args in [('purchase_orders',[]),('purchase_add',[]),('purchase_order_detail',[po.pk]),('supplier_prices',[]),('audit_logs',[]),('loyalty_management',[]),('waitlist_management',[]),('booking_operations',[b.pk]),('table_history',[self.table.pk]),('staff_home',[])]:
             with self.subTest(name=name): self.assertEqual(self.client.get(reverse(name,args=args)).status_code,200)
+        self.assertEqual(self.client.get('/management/food-cost/').status_code, 404)
         self.assertEqual(self.client.post(reverse('purchase_action',args=[po.pk]),{'action':'receive','date':'2026-02-31'}).status_code,302)
         self.assertEqual(self.client.get(reverse('audit_logs'),{'from':'2026-02-31'}).status_code,200)
     def test_new_pages_denied_without_permissions(self):

@@ -64,8 +64,11 @@ class ServiceDispatchTests(BusinessData, TransactionTestCase):
         self.assertContains(client.get(reverse('table_qr_order', args=[order.pk])), first.employee.full_name)
         for _ in range(2):
             client.post(reverse('table_qr_support', args=[order.pk]))
-        message = Message.objects.get(sender=self.customer)
-        self.assertTrue(message.conversation.participants.filter(pk=first.employee.user_id).exists())
+        from .models import AuditLog
+        notice = AuditLog.objects.get(entity_type='Order', entity_id=str(order.pk), action='TABLE_ASSISTANCE_REQUESTED')
+        self.assertEqual(notice.actor_id, self.customer.pk)
+        self.assertEqual(notice.after_data['recipient_id'], first.employee.user_id)
+        self.assertFalse(Message.objects.filter(sender=self.customer).exists())
 
     def test_handover_preserves_order_and_history_and_rejects_no_attendance(self):
         first = self.server('First')
@@ -206,7 +209,9 @@ with override_settings(KITCHEN_AUTO_COMPLETE=True, KITCHEN_AUTO_COMPLETE_SECONDS
         request_cashier(order.pk, actor=employee.user)
         self.assertEqual(AuditLog.objects.filter(action='CASHIER_REQUESTED', entity_id=str(order.pk)).count(), 1)
         self.assertFalse(hasattr(order, 'invoice'))
-        mark_served(order.pk, item.pk, actor=employee.user)
+        with self.assertRaises(PermissionDenied):
+            mark_served(order.pk, item.pk, actor=employee.user)
+        mark_served(order.pk, item.pk, actor=self.admin)
         transition_order(order.pk, 'COMPLETED', actor=employee.user)
         with self.assertRaises(PermissionDenied):
             issue_invoice(order.pk, actor=employee.user)

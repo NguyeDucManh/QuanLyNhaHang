@@ -15,6 +15,13 @@ from .models import BookingDeposit,IngredientSupplyPolicy
 class ProjectPolishTests(BusinessData,TestCase):
     @classmethod
     def setUpTestData(cls):cls.initialize()
+    def test_admin_table_popup_draws_one_chair_per_seat(self):
+        self.client.force_login(self.manager)
+        response = self.client.get(reverse('admin_tables'), {'q': self.table.code})
+        self.assertContains(response, f'data-popup-open="manage-table-{self.table.pk}"')
+        seats = '<i></i>' * self.table.capacity
+        self.assertContains(response, f'<b></b>{seats}</span>')
+
     def booking(self):
         future=timezone.localtime()+timedelta(days=3)
         return create_booking(user=self.customer,name='Khách kiểm thử',phone='0912345678',date=future.date(),time=future.time().replace(tzinfo=None),guests=2,food_cart={str(self.menu.pk):1},online=True)
@@ -66,34 +73,95 @@ class ProjectPolishTests(BusinessData,TestCase):
         self.assertFalse(r.context['can_pay'])
     def test_forecast_retains_period_and_declares_selected_model_and_research_data(self):
         self.client.force_login(self.manager)
-        with patch('customers.ai.forecast_service.predict',return_value=self.forecast()) as predict:
-            r=self.client.get(reverse('ai_forecast'),{'days':'14'})
-        predict.assert_called_once_with(14)
-        self.assertContains(r,'<option value="14" selected>14</option>',html=True)
-        self.assertContains(r,'data-model="Random Forest"')
-        self.assertContains(r,'Kết quả nghiên cứu có dữ liệu mô phỏng')
-        self.assertContains(r,'Không xác định')
+        with self.settings(LOCAL_DEMO_SALES=False), patch(
+            'customers.ai.forecast_service.predict', side_effect=AssertionError('Old artifact accessed'),
+        ):
+            r=self.client.get(reverse('ai_forecast'),{'days':'14', 'source':'demo', 'tab':'model'})
+        self.assertEqual([link['label'] for link in r.context['period_links'] if link['active']], ['14 ngày'])
+        self.assertEqual(r.context['source'], 'real')
+        self.assertNotContains(r, 'name="source"')
+        with self.settings(LOCAL_DEMO_SALES=True):
+            demo = self.client.get(reverse('ai_forecast'), {'days': '14', 'source': 'real'})
+        self.assertEqual(demo.context['source'], 'combined')
+        self.assertNotContains(demo, 'Chế độ trình diễn')
+        self.assertNotContains(r, 'Cơ sở và đánh giá dự báo')
+        self.assertEqual(r.context['tab'], 'daily')
     def test_inventory_keeps_query_and_saved_row_policy_without_writes(self):
         IngredientSupplyPolicy.objects.create(ingredient=self.fish,supplier=self.supplier,lead_time_days=4,safety_days=7)
         self.client.force_login(self.manager);before=IngredientSupplyPolicy.objects.count()
         with patch('customers.ai.forecast_service.predict',return_value=self.forecast()):
-            r=self.client.get(reverse('ai_inventory'),{'days':'14','safety':'5','increase':'20'})
+            r=self.client.get(reverse('ai_inventory'),{'days':'14','safety':'5','increase':'20','ingredient':self.fish.pk})
         self.assertEqual(r.context['selected_days'],'14');self.assertEqual(r.context['selected_safety'],'5');self.assertEqual(r.context['selected_increase'],'20')
         fish=next(row for row in r.context['rows'] if row['ingredient'].pk==self.fish.pk)
         self.assertEqual(fish['safety_days'],7)
-        self.assertContains(r,'<option value="7" selected>7</option>',html=True)
+        self.assertContains(r, 'Cần nhập ngay')
+        self.assertNotContains(r, 'Lưu chính sách')
         self.assertEqual(IngredientSupplyPolicy.objects.count(),before)
         self.assertEqual(self.fish.ai_supply_policy.safety_days,7)
     def test_forecast_error_does_not_reset_valid_selected_period(self):
         self.client.force_login(self.manager)
         with patch('customers.ai.forecast_service.predict',side_effect=ValueError('Chưa có dữ liệu')):
             r=self.client.get(reverse('ai_forecast'),{'days':'14'})
-        self.assertContains(r,'<option value="14" selected>14</option>',html=True)
-        self.assertContains(r,'Chưa có dữ liệu')
+        self.assertEqual(r.context['selected_days'], '14')
+        self.assertContains(r,'Chưa đủ lịch sử cho kỳ dự báo')
+
+    def test_forecast_navigation_keeps_filters_without_rendering_other_panels(self):
+        from urllib.parse import parse_qs, urlsplit
+
+        self.client.force_login(self.manager)
+        response = self.client.get(reverse('ai_forecast'), {
+            'tab': 'dishes', 'days': '30', 'metric': 'orders', 'category': 'sup', 'q': 'súp', 'sort': 'name',
+        })
+        self.assertContains(response, 'data-server-table-controls')
+        self.assertContains(response, 'name="q"', count=1)
+        self.assertNotContains(response, 'Đọc dữ liệu lúc')
+        for link in response.context['period_links']:
+            state = parse_qs(urlsplit(link['url']).query)
+            self.assertEqual(state['tab'], ['dishes'])
+            self.assertEqual(state['category'], ['sup'])
+            self.assertEqual(state['q'], ['súp'])
+            self.assertEqual(state['metric'], ['orders'])
+
+    def test_planning_defaults_to_seven_days_and_ignores_url_source(self):
+        self.client.force_login(self.manager)
+        for name in ('ai_forecast', 'ai_inventory'):
+            for value, expected in (('', '7'), ('invalid', '7'), ('14', '14'), ('30', '30')):
+                with self.subTest(page=name, value=value), self.settings(LOCAL_DEMO_SALES=True):
+                    response = self.client.get(reverse(name), {'days': value, 'source': 'real'})
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.context['selected_days'], expected)
+                    self.assertEqual(response.context['source'], 'combined')
+                    self.assertNotContains(response, 'name="source"')
+
+    def test_stock_dashboard_tabs_paginate_and_keep_selected_period(self):
+        from .models import Ingredient
+
+        Ingredient.objects.bulk_create([
+            Ingredient(code=f'BI-{i}', name=f'Tham chiếu {i:02}', unit='kg')
+            for i in range(12)
+        ])
+        self.client.force_login(self.manager)
+        url = reverse('ai_inventory')
+        response = self.client.get(url, {'tab': 'recipes', 'q': 'Tham chiếu', 'page': 2, 'days': 30})
+        self.assertEqual(response.context['stock_page'].paginator.count, 12)
+        self.assertEqual(len(response.context['rows']), 2)
+        self.assertContains(response, 'name="q"', count=1)
+        self.assertContains(response, 'data-server-table-controls')
+        self.assertNotContains(response, 'Tồn vượt kỳ')
+        self.assertIn('tab=recipes', response.context['period_links'][0]['url'])
+        self.assertIn('q=Tham+chi', response.context['period_links'][0]['url'])
+        ingredient = response.context['rows'][0]['ingredient']
+        response = self.client.get(url, {'tab': 'recipes', 'ingredient': ingredient.pk})
+        self.assertContains(response, '<dialog open', html=False)
+        self.assertContains(response, 'management-popup compact')
+        for days in (3, 7, 15):
+            response = self.client.get(url, {'days': days})
+            self.assertEqual([link['label'] for link in response.context['period_links']], ['3 ngày', '7 ngày', '15 ngày'])
+            self.assertEqual([link['label'] for link in response.context['period_links'] if link['active']], [f'{days} ngày'])
 
     def test_live_baseline_counts_combo_parts_and_topping_once(self):
         from .ai.operational_forecast import operational_forecast
-        from .models import Invoice, Order
+        from .models import Invoice, Order, Payment
 
         for offset in (7, 14, 21):
             order = self.order(items=[{'menu_item': self.menu, 'quantity': 2},
@@ -101,9 +169,12 @@ class ProjectPolishTests(BusinessData,TestCase):
             Order.objects.filter(pk=order.pk).update(status='COMPLETED', note=Order.DEMO_TRANSACTION_PREFIX + 'test]')
             order.items.filter(menu_item=self.menu).update(extras={'combo': {'id': 1}, 'toppings': [{'id': 1}]})
             order.items.filter(menu_item=self.second).update(kitchen_status='CANCELLED')
-            Invoice.objects.create(order=order, invoice_number=f'TEST-{order.pk}', subtotal=order.subtotal,
+            invoice = Invoice.objects.create(order=order, invoice_number=f'TEST-{order.pk}', subtotal=order.subtotal,
                                    discount_amount=order.discount_amount, total_amount=order.total_amount,
                                    status='PAID', paid_at=timezone.now()-timedelta(days=offset))
+            Payment.objects.create(invoice=invoice, amount=invoice.total_amount, payment_method='CASH',
+                                   status='SUCCEEDED', created_by=self.manager, confirmed_by=self.manager,
+                                   paid_at=invoice.paid_at)
         demo = operational_forecast(7, 'demo')
         self.assertEqual(demo['history_days'], 21)
         self.assertEqual(demo['orders_per_day'], 3 / 21)

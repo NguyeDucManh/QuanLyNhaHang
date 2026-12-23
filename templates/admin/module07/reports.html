@@ -1,4 +1,43 @@
-{% extends management_base %}{% load static l10n %}{% load ui_vi %}{% block admin_content %}
-<h1>Tổng quan / Báo cáo</h1><p>Dữ liệu PostgreSQL hiện tại. Thực thu chỉ từ Payment SUCCEEDED; doanh số món theo danh mục là giá dòng món trước giảm giá.</p>
-<form class="resource-search panel" method="get"><label>Từ ngày <input type="date" name="start" value="{{ request.GET.start }}"></label><label>Đến ngày <input type="date" name="end" value="{{ request.GET.end }}"></label><button class="view-button">Xem báo cáo</button><button class="view-button" name="format" value="csv">Tải CSV</button></form>{% for title,rows in sections %}<section class="panel"><h2>{{ title }}</h2><div class="report-bars" aria-label="Biểu đồ {{ title }}">{% for label,value in rows|slice:":5" %}<div class="report-bar" data-value="{{ value|unlocalize }}"><span>{{ label }}</span><div class="report-bar-track"><i></i></div><strong>{{ value }}</strong></div>{% endfor %}</div><details class="report-all"><summary>Xem tất cả dữ liệu</summary><div class="table-scroll"><table><tbody>{% for label,value in rows %}<tr><th>{{ label }}</th><td>{{ value }}</td></tr>{% empty %}<tr><td>Chưa có dữ liệu (0).</td></tr>{% endfor %}</tbody></table></div></details></section>{% endfor %}
-<script src="{% static 'ui/reports.js' %}" defer></script>{% endblock %}
+{% extends management_base %}
+{% load static money %}
+{% block admin_title %}Thống kê & Báo cáo{% endblock %}
+{% block admin_content %}
+<link rel="stylesheet" href="{% static 'ui/sales-report.css' %}">
+<script defer src="{% static 'ui/reports.js' %}?v=table"></script>
+<section class="sales-report">
+  <h1>Thống kê &amp; Báo cáo</h1>
+  <form class="sales-filters" method="get">
+    <label>Từ ngày
+      <span class="sales-date"><span aria-hidden="true">{{ start|date:'d/m/Y' }}</span>
+        <input type="date" name="start" value="{{ start|date:'Y-m-d' }}" aria-label="Từ ngày" required>
+      </span>
+    </label>
+    <label>Đến ngày
+      <span class="sales-date"><span aria-hidden="true">{{ end|date:'d/m/Y' }}</span>
+        <input type="date" name="end" value="{{ end|date:'Y-m-d' }}" aria-label="Đến ngày" required>
+      </span>
+    </label>
+    <button class="primary-button" type="submit">Xem báo cáo</button>
+    <a class="view-button" href="?start={{ start|date:'Y-m-d' }}&amp;end={{ end|date:'Y-m-d' }}&amp;format=csv">Tải CSV</a>
+  </form>
+  {% if includes_demo %}<p class="sales-source">Báo cáo bao gồm các giao dịch lịch sử đã khởi tạo.</p>{% endif %}
+  {% if indicators %}
+  <div class="sales-kpis">{% for label,value,currency in indicators %}
+    <article><span>{{ label }}</span><strong>{% if currency %}{{ value|money }}{% else %}{{ value }}{% endif %}</strong></article>
+  {% endfor %}</div>
+  {% endif %}
+  {% for title, headers, rows in report_tables %}
+  <section class="sales-section">
+    <h2>{{ title }}</h2>
+    <div class="sales-table-scroll" tabindex="0" aria-label="{{ title }}">
+      <table{% if title == 'Thống kê doanh thu' %} class="sales-revenue-table"{% endif %}>
+        <thead><tr>{% for label,numeric in headers %}<th scope="col"{% if numeric %} class="sales-number"{% endif %}>{{ label }}</th>{% endfor %}</tr></thead>
+        <tbody>{% for row in rows %}
+          <tr{% if forloop.last and title == 'Thống kê doanh thu' %} class="sales-total-row"{% endif %}>{% for value,numeric,currency in row %}<td{% if numeric %} class="sales-number"{% endif %}>{% if currency %}{{ value|money }}{% else %}{{ value }}{% endif %}</td>{% endfor %}</tr>
+        {% empty %}<tr><td colspan="{{ headers|length }}">Không có dữ liệu trong kỳ.</td></tr>{% endfor %}</tbody>
+      </table>
+    </div>
+  </section>
+  {% empty %}<p>Không có dữ liệu báo cáo trong phạm vi quyền của bạn.</p>{% endfor %}
+</section>
+{% endblock %}

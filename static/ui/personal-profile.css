@@ -1,0 +1,76 @@
+.personal-profile {
+  box-sizing: border-box;
+  max-inline-size: 76rem;
+  padding: clamp(12px, 2vw, 20px);
+  margin-inline: auto;
+  background: #f1f5f2;
+  border: 1px solid #dce6df;
+  border-radius: 16px;
+  color: #17382e;
+}
+.personal-profile :is(h1, h2, h3, p, dl, dd, form) { margin: 0; }
+.personal-profile h1 { margin-bottom: 14px; font-size: clamp(1.35rem, 2vw, 1.75rem); }
+.personal-profile h2 { font-size: 1.1rem; }
+.personal-profile h3 { font-size: 1rem; }
+.personal-profile-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: stretch;
+}
+.personal-profile-panel {
+  min-width: 0;
+  padding: clamp(12px, 1.5vw, 18px);
+  background: #fff;
+  border: 1px solid #dce6df;
+  border-radius: 12px;
+}
+.personal-profile-identity { display: flex; gap: 12px; align-items: center; overflow-wrap: anywhere; }
+.personal-profile-identity p { margin-block: 3px; }
+.personal-profile-avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  font-weight: 700;
+  background: #e2efe8;
+  color: #155744;
+}
+.personal-profile .personal-profile-facts {
+  display: grid;
+  gap: 8px;
+  margin-block: 14px;
+  padding-top: 12px;
+  border-top: 1px solid #dce6df;
+}
+.personal-profile-facts > div { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.personal-profile-facts dd { text-align: end; font-weight: 600; overflow-wrap: anywhere; }
+.personal-profile .personal-profile-form { display: grid; gap: 8px; margin-top: 10px; }
+.personal-profile-field { display: grid; gap: 4px; min-width: 0; }
+.personal-profile-field input { box-sizing: border-box; width: 100%; min-width: 0; min-height: 42px; }
+.personal-profile-field input[readonly] { background: #f4f6f4; }
+.personal-profile-field small { color: #526a60; }
+.personal-profile .personal-profile-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 42px;
+  border-radius: 8px;
+  background: #145443;
+  color: #fff;
+}
+.personal-profile-security {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  border-top: 1px solid #dce6df;
+  margin-top: 12px;
+  padding-top: 10px;
+}
+@media (max-width: 700px) {
+  .personal-profile-columns { grid-template-columns: minmax(0, 1fr); }
+}

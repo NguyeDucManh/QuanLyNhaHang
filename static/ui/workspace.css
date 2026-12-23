@@ -52,3 +52,22 @@
 .booking-monitor-detail { border-top: 1px solid #dde6dd; padding: .75rem .25rem; overflow-wrap: anywhere; }
 .booking-monitor-detail article { background: white; padding: .75rem; margin-bottom: .75rem; border-radius: .5rem; }
 .booking-monitor-detail p { margin: .35rem 0; }
+.booking-monitor-detail .booking-monitor-action {
+  display: flex;
+  width: 100%;
+  justify-content: center;
+  margin-top: .75rem;
+  background: #155548;
+  color: #fff;
+}
+.booking-monitor-detail .booking-monitor-action:hover { background: #104438; color: #fff; }
+
+/* Keep list headers and their actions compact in both management shells. */
+.module-heading.business-list-heading {
+  margin-block: 8px 14px;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.business-list-heading h1 { margin: 0; }
+.business-list-heading p { margin: 4px 0 0; }
+.business-list-heading .business-actions { flex-wrap: wrap; gap: 8px; }

@@ -1,0 +1,25 @@
+﻿<div class="schedule-calendar-scroll" role="region" aria-label="{{ table_label }}" tabindex="0">
+  <table class="schedule-calendar-week" aria-label="{{ table_label }}">
+    <thead><tr><th scope="col">Ca làm</th>
+      {% for day, rows in days %}<th scope="col">{{ day|date:"l" }}<time datetime="{{ day|date:'Y-m-d' }}">{{ day|date:"d/m" }}</time></th>{% endfor %}
+    </tr></thead>
+    <tbody>
+      {% for name, shift, cells in table_rows %}
+      <tr><th scope="row">{{ name }}{% if shift %}<small>{{ shift.start_time|time:"H:i" }}–{{ shift.end_time|time:"H:i" }}</small>{% endif %}</th>
+        {% for cell in cells %}
+        <td{% if shift %} class="{% if cell.missing %}schedule-short{% else %}schedule-covered{% endif %}"{% endif %}>
+          {% if shift %}
+            <div class="schedule-calendar-cell">
+              <div class="schedule-calendar-count"><strong>{{ cell.assigned }}/{{ shift.required_staff }}</strong>{% if cell.missing %}<small>Thiếu {{ cell.missing }}</small>{% endif %}</div>
+              {% if cell.rows %}<ul tabindex="0" aria-label="Nhân viên trong ca">
+                {% for row in cell.rows %}<li><strong>{{ row.employee.full_name }}</strong><small>{{ row.employee.position.name }}{% if row.status == 'DRAFT' %} · Nháp{% endif %}</small></li>{% endfor %}
+              </ul>{% endif %}
+            </div>
+          {% else %}<span>Chưa cấu hình</span>{% endif %}
+        </td>
+        {% endfor %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>

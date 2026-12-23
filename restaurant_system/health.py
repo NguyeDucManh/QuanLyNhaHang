@@ -18,6 +18,8 @@ def health(request):
     except Exception:
         return JsonResponse({'status': 'unavailable'}, status=503)
     payload = {'status': 'ok'}
+    if settings.TUNNEL_HOST and request.GET.get('readiness') == 'tunnel':
+        payload.update(instance=INSTANCE, qr_origin=settings.TABLE_QR_BASE_URL)
     if settings.QUICK_TUNNEL and request.GET.get('readiness') == '1':
         payload.update(instance=INSTANCE, qr_auto_confirm=settings.TABLE_QR_AUTO_CONFIRM,
                        service_dispatch=settings.TABLE_SERVICE_AUTO_DISPATCH,

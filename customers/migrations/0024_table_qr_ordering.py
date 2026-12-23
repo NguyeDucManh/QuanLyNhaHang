@@ -11,7 +11,7 @@ def populate_table_tokens(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
-    dependencies = [('customers', '0026_recipe_reference')]
+    dependencies = [('customers', '0023_recipe_reference')]
 
     operations = [
         migrations.AddField(

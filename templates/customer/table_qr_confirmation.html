@@ -5,7 +5,7 @@
   <article class="form-card qr-receipt" {% if service_dispatch_enabled %}data-service-queue data-service-socket="/ws/customer/table-service/" aria-live="polite"{% endif %}>
     <h1><span class="qr-receipt-check" aria-hidden="true">✓</span> GỌI MÓN THÀNH CÔNG!</h1>
     <p>Nhà hàng đã xác nhận đơn hàng của quý khách. Quý khách vui lòng chờ lên món.</p>
-    <p><strong>Bàn {{ order.table.code }} · {{ order.table.area.name }}</strong></p>
+    <p><strong>Bàn {{ service_table.code }} · {{ service_table.area.name }}</strong></p>
     <p class="qr-order-reference">{{ order.order_number }}</p>
     {% include 'customer/table_service_assignee.html' %}
     <p>{{ order.get_status_display }} · <time datetime="{{ receipt.created_at|date:'c' }}">{{ receipt.created_at|date:'H:i d/m/Y' }}</time></p>

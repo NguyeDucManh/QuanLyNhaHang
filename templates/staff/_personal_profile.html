@@ -1,0 +1,46 @@
+{% load static ui_vi %}
+<link rel="stylesheet" href="{% static 'ui/personal-profile.css' %}">
+<section class="personal-profile" aria-labelledby="personal-profile-title">
+  <h1 id="personal-profile-title">Tài khoản của tôi</h1>
+  <div class="personal-profile-columns">
+    <section class="personal-profile-panel" aria-labelledby="personal-identity-name">
+      <header class="personal-profile-identity">
+        <span class="personal-profile-avatar" aria-hidden="true">{{ portal_initial }}</span>
+        <div>
+          <h2 id="personal-identity-name">{{ portal_name }}</h2>
+          <p>{{ portal_position }}</p>
+          {% if portal_employee %}<small>{{ portal_employee.get_employment_status_display }}</small>{% endif %}
+        </div>
+      </header>
+      <dl class="personal-profile-facts">
+        {% if portal_employee %}<div><dt>Mã nhân viên</dt><dd>{{ portal_employee.employee_code }}</dd></div>{% endif %}
+        <div><dt>Tên tài khoản</dt><dd>{{ user.username }}</dd></div>
+        {% if portal_employee %}<div><dt>Chức vụ</dt><dd>{{ portal_position }}</dd></div>{% endif %}
+        <div><dt>Ngày tham gia</dt><dd>{{ user.date_joined|date:"d/m/Y" }}</dd></div>
+        {% if portal_employee %}<div><dt>Nhận diện khuôn mặt</dt><dd>{% if portal_employee.has_face %}Đã đăng ký{% else %}Chưa đăng ký{% endif %}</dd></div>{% endif %}
+      </dl>
+      {% if portal_employee %}<a class="button personal-profile-action" href="{% url 'face_attendance' %}">Đi tới chấm công</a>{% endif %}
+    </section>
+    <section class="personal-profile-panel" aria-labelledby="personal-contact-title">
+      <h2 id="personal-contact-title">Cập nhật thông tin liên hệ</h2>
+      <form class="personal-profile-form" method="post">
+        {% csrf_token %}{{ profile_form.non_field_errors }}
+        {% for field in profile_form %}
+          <div class="personal-profile-field">{{ field.label_tag }}{{ field }}{{ field.errors }}</div>
+        {% endfor %}
+        {% if portal_employee %}
+          <div class="personal-profile-field">
+            <label for="profile-phone">Số điện thoại</label>
+            <input id="profile-phone" type="tel" value="{{ portal_employee.phone }}" placeholder="Chưa cung cấp" readonly aria-describedby="profile-phone-info">
+            <small id="profile-phone-info">Số điện thoại hồ sơ do quản lý cập nhật.</small>
+          </div>
+        {% endif %}
+        <button class="button personal-profile-action">Lưu thay đổi</button>
+      </form>
+      <div class="personal-profile-security">
+        <h3>Bảo mật tài khoản</h3>
+        <a href="{% url 'account_password_change' %}">Đổi mật khẩu</a>
+      </div>
+    </section>
+  </div>
+</section>

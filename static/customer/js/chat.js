@@ -14,7 +14,7 @@
     }
     function connect(){
       if(closed)return;
-      socket=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+region.dataset.socket);
+      socket=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+(document.body.dataset.workspacePrefix || '')+region.dataset.socket);
       socket.onopen=()=>{delay=1000;state.textContent='Đã kết nối';refresh();};
       socket.onmessage=()=>refresh();
       socket.onclose=e=>{state.textContent='Mất kết nối';if(closed||[4400,4403,1008].includes(e.code))return;timer=setTimeout(connect,delay+Math.random()*500);delay=Math.min(delay*2,30000);};

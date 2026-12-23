@@ -21,11 +21,15 @@ from channels.security.websocket import AllowedHostsOriginValidator
 from customers.routing import websocket_urlpatterns
 from django.conf import settings
 from .local_tunnel import LocalTunnel
+from customers.login_workspace import WebsocketLoginWorkspace, WorkspacePaths, cookie_names
 
 application = ProtocolTypeRouter({
     'http': django_application,
-    'websocket': AllowedHostsOriginValidator(AuthMiddlewareStack(URLRouter(websocket_urlpatterns))),
+    'websocket': AllowedHostsOriginValidator(AuthMiddlewareStack(WebsocketLoginWorkspace(URLRouter(websocket_urlpatterns)))),
 })
+application = WorkspacePaths(application)
 if settings.TUNNEL_HOST:
-    application = LocalTunnel(application, settings.TUNNEL_HOST,
-                              (settings.SESSION_COOKIE_NAME, settings.CSRF_COOKIE_NAME))
+    private_cookies = [settings.SESSION_COOKIE_NAME, settings.CSRF_COOKIE_NAME]
+    for namespace in ('admin', 'staff', 'customer'):
+        private_cookies.extend(cookie_names(namespace).values())
+    application = LocalTunnel(application, settings.TUNNEL_HOST, private_cookies)

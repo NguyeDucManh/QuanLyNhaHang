@@ -1,0 +1,5 @@
+<nav class="roster-nav" aria-label="Tuần làm việc">
+{% if previous_week %}<a href="?{% if tab %}tab={{ tab }}&amp;{% endif %}week={{ previous_week|date:'Y-m-d' }}">← Tuần trước</a>{% else %}<span></span>{% endif %}
+<strong>{{ week_start|date:"d/m/Y" }} – {{ week_end|date:"d/m/Y" }}</strong>
+<a href="?{% if tab %}tab={{ tab }}&amp;{% endif %}week={{ next_week|date:'Y-m-d' }}">Tuần sau →</a>
+</nav>

@@ -1,6 +1,29 @@
-{% extends management_base %}{% block admin_title %}Quản lý bàn{% endblock %}
+{% extends management_base %}
+{% block admin_title %}Quản lý bàn{% endblock %}
 {% block admin_content %}
-<div class="module-heading"><div><h1>Quản lý bàn</h1><p>Trạng thái vận hành hiện tại và lịch Booking được quản lý riêng.</p></div>{% if can_add %}<a class="primary-button" href="{% url 'admin_table_add' %}">Thêm bàn</a>{% endif %}</div>
+<div class="module-heading"><h1>Quản lý bàn</h1>{% if can_add %}<a class="primary-button" href="{% url 'admin_table_add' %}">Thêm bàn</a>{% endif %}</div>
 {% include "admin/restaurant/_messages.html" %}
-<section class="panel"><form class="resource-search" method="get"><label for="table-search">Mã bàn</label><input id="table-search" name="q" value="{{ query }}"><button class="view-button">Tìm kiếm</button></form><div class="table-scroll"><table><thead><tr><th>Mã bàn</th><th>Khu vực</th><th>Sức chứa</th><th>Trạng thái</th><th>Hoạt động</th><th>Thao tác</th></tr></thead><tbody>{% for table in pagination %}<tr><td>{{ table.code }}</td><td>{{ table.area.name }}</td><td>{{ table.capacity }}</td><td>{{ table.get_status_display }}</td><td>{% if table.is_active %}Active{% else %}Inactive{% endif %}</td><td>{% if can_change %}<a class="view-button" href="{% url 'admin_table_edit' table.pk %}">Sửa / Trạng thái</a>{% endif %} {% if can_manage_table_qr %}<a class="view-button" href="{% url 'table_qr_manage' table.pk %}">QR bàn</a>{% endif %}</td></tr>{% empty %}<tr><td colspan="6">Chưa có bàn thực tế. Hãy thêm khu vực và bàn trước khi nhận Booking.</td></tr>{% endfor %}</tbody></table></div>{% include "admin/restaurant/_pagination.html" %}</section>
+<form class="resource-search" method="get"><label>Mã bàn <input name="q" value="{{ query }}"></label><button class="view-button">Tìm kiếm</button></form>
+{% regroup pagination by area as table_areas %}
+{% for area in table_areas %}
+<section class="panel"><h2>{{ area.grouper.name }}</h2><div class="booking-monitor-grid">
+{% for table in area.list %}
+<article class="booking-monitor-table" data-table-state="{% if not table.is_active or table.status == 'MAINTENANCE' %}maintenance{% elif table.status == 'OCCUPIED' %}occupied{% elif table.status == 'RESERVED' %}reserved{% else %}open{% endif %}">
+  <button type="button" class="table-map-trigger" data-popup-open="manage-table-{{ table.pk }}">
+    {% include 'admin/restaurant/_table_seats.html' %}<strong>{{ table.code }}</strong>
+    <span>{{ table.capacity }} ghế · {% if table.is_active %}{{ table.get_status_display }}{% else %}Ngừng sử dụng{% endif %}</span>
+  </button>
+  <dialog class="management-popup compact" id="manage-table-{{ table.pk }}" aria-labelledby="manage-table-title-{{ table.pk }}">
+    <header><h2 id="manage-table-title-{{ table.pk }}">{{ table.code }}</h2><form method="dialog"><button class="view-button">Đóng</button></form></header>
+    <p>{{ table.area.name }} · {{ table.capacity }} ghế · {% if table.is_active %}{{ table.get_status_display }}{% else %}Ngừng sử dụng{% endif %}</p>
+    {% if table.active_orders %}<h3>Đơn đang phục vụ</h3><ul>{% for order in table.active_orders %}<li><a href="{% url 'admin_order_detail' order.pk %}">{{ order.display_number }}</a></li>{% endfor %}</ul>{% endif %}
+    {% if table.upcoming_bookings %}<h3>Lượt đặt bàn</h3><ul>{% for booking in table.upcoming_bookings %}<li>{{ booking.start_time|date:"d/m/Y H:i" }} · {{ booking.get_status_display }}</li>{% endfor %}</ul>{% endif %}
+    <div class="business-actions">{% if can_change %}<a class="view-button" data-action-tone="edit" href="{% url 'admin_table_edit' table.pk %}">Sửa bàn</a>{% endif %}
+    {% if can_manage_table_qr %}<a class="view-button" href="{% url 'table_qr_manage' table.pk %}">QR bàn</a>{% endif %}</div>
+  </dialog>
+</article>
+{% endfor %}
+</div></section>
+{% empty %}<p>Không tìm thấy bàn phù hợp.</p>{% endfor %}
+{% include 'admin/restaurant/_pagination.html' %}
 {% endblock %}

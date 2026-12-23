@@ -1,11 +1,11 @@
 """Customer draft navigation and payment composition around existing services."""
 from datetime import timedelta, time
 from unittest.mock import patch
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 from django.urls import reverse
 from .test_module07 import Module07Fixtures
-from .models import Booking, BookingItem, Order, Invoice, Payment, Topping, Combo, ComboItem
+from .models import Booking, BookingItem, Order, Invoice, Payment, Topping, Combo, ComboItem, RestaurantTable
 from .customer_booking_workspace import DRAFT_KEY, payment_state
 
 
@@ -109,10 +109,36 @@ class CustomerBookingWorkspaceTests(Module07Fixtures, TestCase):
         self.assertIn(DRAFT_KEY,self.client.session);self.assertTrue(self.client.session['cart'])
         self.assertEqual(Booking.objects.count(),0)
 
-    def test_confirmation_has_no_deposit_checkout(self):
+    @override_settings(BOOKING_DEPOSIT_REQUIRED=True)
+    def test_confirmation_offers_required_deposit_checkout(self):
         r=self.client.get(self.confirm().url)
-        self.assertContains(r,'Mã đặt bàn');self.assertNotContains(r,'data-deposit-page');self.assertNotContains(r,'Thanh toán an toàn qua Stripe')
+        self.assertContains(r,'Mã đặt bàn');self.assertContains(r,'data-deposit-page')
+        self.assertEqual(Booking.objects.get().deposit.amount, 200000)
         self.assertNotContains(r,'id="booking-form"');self.assertNotContains(r,'id="booking-list"')
+
+    @override_settings(BOOKING_DEPOSIT_REQUIRED=True, BOOKING_DEPOSIT_TYPE='FIXED', BOOKING_DEPOSIT_VALUE='200000')
+    def test_group_checkout_keeps_one_booking_and_rejects_overlapping_group(self):
+        from uuid import uuid4
+
+        others = [RestaurantTable.objects.create(area=self.table.area, code=f'GROUP-{i}', capacity=4)
+                  for i in range(3)]
+        tables = [self.table, *others[:2]]
+        payload = {**self.data, 'guests': '8', 'duration': '90', 'booking_request_key': uuid4(),
+                   'selected_table': ','.join(str(table.pk) for table in tables)}
+        response = self.client.post('/booking/?view=new', payload)
+        booking = Booking.objects.get()
+        self.assertRedirects(response, reverse('booking_deposit', args=[booking.pk]))
+        self.assertEqual(set(booking.table_ids()), {table.pk for table in tables})
+        self.assertEqual(booking.end_time - booking.start_time, timedelta(minutes=90))
+        self.assertEqual(booking.deposit.amount, 600000)
+        self.assertEqual(self.client.post('/booking/?view=new', payload).url, response.url)
+        conflict = self.client.post('/booking/?view=new', {
+            **payload, 'booking_request_key': uuid4(),
+            'selected_table': f'{others[1].pk},{others[2].pk}',
+        })
+        self.assertContains(conflict, others[1].code)
+        self.assertEqual(Booking.objects.count(), 1)
+        self.assertFalse(others[2].group_bookings.exists())
 
     def test_foreign_confirmation_is_404(self):
         b=self.reserve(user=self.manager)
@@ -135,18 +161,18 @@ class CustomerBookingWorkspaceTests(Module07Fixtures, TestCase):
         return b,i
 
     def test_payable_invoice_uses_existing_owned_page(self):
-        b,i=self.invoice();r=self.client.get('/booking/?view=mine')
+        b,i=self.invoice();r=self.client.get('/booking/?view=mine&tab=completed')
         self.assertContains(r,'THANH TOÁN NGAY');self.assertContains(r,reverse('customer_invoice_detail',args=[i.pk]))
 
     def test_paid_invoice_status(self):
         b,i=self.invoice();Invoice.objects.filter(pk=i.pk).update(status='PAID')
-        r=self.client.get('/booking/?view=mine');self.assertContains(r,'ĐÃ THANH TOÁN');self.assertNotContains(r,'THANH TOÁN NGAY')
+        r=self.client.get('/booking/?view=mine&tab=completed');self.assertContains(r,'ĐÃ THANH TOÁN');self.assertNotContains(r,'THANH TOÁN NGAY')
 
     def test_pending_payment_has_tracking_without_second_pay_cta(self):
         from .payment_service import create_payment
         import uuid
         b,i=self.invoice();create_payment(invoice_id=i.pk,actor=self.customer,customer_initiated=True,payment_method='CASH',request_key=uuid.uuid4())
-        r=self.client.get('/booking/?view=mine');self.assertContains(r,'Chờ thanh toán');self.assertNotContains(r,'THANH TOÁN NGAY')
+        r=self.client.get('/booking/?view=mine&tab=completed');self.assertContains(r,'Chờ thanh toán');self.assertNotContains(r,'THANH TOÁN NGAY')
 
     def test_invoice_and_payment_owner_checks_retained(self):
         b,i=self.invoice();self.client.force_login(self.manager)

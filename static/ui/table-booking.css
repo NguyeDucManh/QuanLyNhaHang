@@ -25,7 +25,10 @@
 @media (max-width: 700px) { .booking-details-grid { grid-template-columns: minmax(0, 1fr); } }
 .floor-table svg { stroke: currentColor; fill: none; stroke-width: 2.6; stroke-linecap: round; }
 .floor-table:disabled { cursor: default; opacity: 1; }
-.floor-table[aria-pressed="true"] { outline: 3px solid #1d5c46; outline-offset: 2px; box-shadow: inset 0 0 0 1px #1d5c46; }
+.floor-table[data-state="available"][aria-pressed="true"] { background: #164e40; color: #fff; border-color: #164e40; outline: 2px solid #1d5c46; outline-offset: 2px; }
+.floor-table[aria-pressed="true"] [data-current] { color: #dbeee5; }
+.floor-legend [data-state="selected"] { color: #fff; background: #164e40; }
+.floor-table[data-state="reserved"], .floor-legend [data-state="reserved"] { background: #fbe4e3; color: #8a2529; border-color: #d39b97; }
 .floor-table [data-current] { padding-inline: .25rem; border-radius: .25rem; }
 [data-floor-selection] { color: #194f3b; font-weight: 700; }
 .table-qr-banner { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .65rem; padding: .8rem 1rem; margin-bottom: 1rem; border: 1px solid #b9cbbd; border-radius: .75rem; background: #e7f0e8; color: #173c30; }

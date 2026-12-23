@@ -1,0 +1,45 @@
+{% extends management_base %}
+{% load money %}
+{% load l10n %}
+{% block admin_title %}Công thức món{% endblock %}
+{% block admin_content %}
+<div class="module-heading"><h1>Công thức món</h1></div>
+{% include 'admin/restaurant/_messages.html' %}
+<section class="panel" data-server-table-controls>
+  <form method="get" class="resource-search"><label>Tìm món <input name="q" value="{{ query }}"></label><button class="view-button">Tìm kiếm</button></form>
+  {% if missing_recipe_items %}<p role="status">Món đang bán cần bổ sung công thức: {% for dish in missing_recipe_items %}{{ dish.name }}{% if not forloop.last %}, {% endif %}{% endfor %}.</p>{% endif %}
+  <div class="table-scroll"><table><thead><tr><th>Món ăn</th><th>Thành phần</th><th>Thao tác</th></tr></thead><tbody>
+  {% for dish in pagination %}
+  <tr><th scope="row">{{ dish.name }}</th><td>{{ dish.line_count }} nguyên liệu</td><td>
+    <button type="button" class="view-button" data-action-tone="detail" data-popup-open="recipe-{{ dish.pk }}">Chi tiết{% if can_change or can_add or can_delete %} / Sửa{% endif %}</button>
+  </td></tr>
+  {% empty %}<tr><td colspan="3">Không tìm thấy món phù hợp.</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% include 'admin/restaurant/_pagination.html' %}
+</section>
+{% for dish in pagination %}
+<dialog class="management-popup recipe-popup" data-server-table-controls id="recipe-{{ dish.pk }}" aria-labelledby="recipe-title-{{ dish.pk }}">
+  <header><h2 id="recipe-title-{{ dish.pk }}">{{ dish.name }}</h2><form method="dialog"><button class="view-button">Đóng</button></form></header>
+  <div class="table-scroll"><table><thead><tr><th>Nguyên liệu</th><th>Định lượng / suất</th><th>Đơn vị</th>{% if can_change or can_delete %}<th>Thao tác</th>{% endif %}</tr></thead><tbody>
+  {% for line in dish.recipe_lines.all %}
+    <tr><th scope="row">{{ line.ingredient.name }}</th><td><span class="recipe-mobile-label">Định lượng / suất </span>{{ line.quantity_required|vi_quantity }}<span class="recipe-mobile-label"> {{ line.ingredient.get_unit_display }}</span></td><td class="recipe-desktop-unit">{{ line.ingredient.get_unit_display }}</td>
+    {% if can_change or can_delete %}<td>
+      {% if can_change %}<details><summary>Sửa định lượng</summary>
+      <form method="post" action="{% url 'business_edit' 'recipeingredient' line.pk %}">{% csrf_token %}
+        <input type="hidden" name="menu_item" value="{{ dish.pk }}"><input type="hidden" name="ingredient" value="{{ line.ingredient_id }}">
+        <label>Định lượng / suất <input type="number" name="quantity_required" min="0.001" step="0.001" required value="{{ line.quantity_required|unlocalize }}"></label>
+        <button class="view-button" data-action-tone="save">Lưu</button>
+      </form></details>{% endif %}
+      {% if can_delete %}<form method="post" action="{% url 'admin_recipe_delete' line.pk %}" data-confirm>{% csrf_token %}<button class="view-button" data-action-tone="delete">Bỏ nguyên liệu</button></form>{% endif %}
+    </td>{% endif %}</tr>
+  {% empty %}<tr><td colspan="{% if can_change or can_delete %}4{% else %}3{% endif %}">Chưa có định lượng.</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% if can_add %}<form method="post" class="resource-search" action="{% url 'business_add' 'recipeingredient' %}">{% csrf_token %}
+    <input type="hidden" name="menu_item" value="{{ dish.pk }}">
+    <label>Nguyên liệu <select name="ingredient" required><option value="">Chọn nguyên liệu</option>{% for ingredient in active_ingredients %}<option value="{{ ingredient.pk }}">{{ ingredient.name }} · {{ ingredient.get_unit_display }}</option>{% endfor %}</select></label>
+    <label>Định lượng / suất <input type="number" name="quantity_required" min="0.001" step="0.001" required></label>
+    <button class="primary-button" data-action-tone="add">Thêm nguyên liệu</button>
+  </form>{% endif %}
+</dialog>
+{% endfor %}
+{% endblock %}

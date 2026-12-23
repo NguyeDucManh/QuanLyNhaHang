@@ -1,4 +1,4 @@
-"""HTML text presentation only; persisted data, URLs, JSON and hidden fields stay intact."""
+"""HTML text presentation only; preserve values that forms submit."""
 from html.parser import HTMLParser
 from html import escape
 from .operational_labels import operational_text
@@ -6,22 +6,18 @@ from .operational_labels import operational_text
 class OperationalHTML(HTMLParser):
     def __init__(self):super().__init__(convert_charrefs=False);self.parts=[];self.raw=0
     def handle_starttag(self,tag,attrs):
-        if tag in {'script','style'}:self.raw+=1
-        values=dict(attrs)
+        if tag in {'script','style','textarea'}:self.raw+=1
         updated=[]
         for name,value in attrs:
             if value is not None and name in {'title','alt','aria-label'}:value=operational_text(value)
-            if tag=='input' and name=='value' and values.get('type','text') in {'text','email','tel'}:
-                clean=operational_text(value)
-                value='' if clean in {'Chưa cập nhật','Hồ sơ cần xác nhận'} else clean
             updated.append(name if value is None else f'{name}="{escape(value,quote=True)}"')
         self.parts.append('<'+tag+(' '+' '.join(updated) if updated else '')+'>')
     def handle_startendtag(self,tag,attrs):
         self.handle_starttag(tag,attrs);self.parts[-1]=self.parts[-1][:-1]+' />'
-        if tag in {'script','style'}:self.raw=max(0,self.raw-1)
+        if tag in {'script','style','textarea'}:self.raw=max(0,self.raw-1)
     def handle_endtag(self,tag):
         self.parts.append('</'+tag+'>')
-        if tag in {'script','style'}:self.raw=max(0,self.raw-1)
+        if tag in {'script','style','textarea'}:self.raw=max(0,self.raw-1)
     def handle_data(self,data):self.parts.append(data if self.raw else operational_text(data))
     def handle_entityref(self,name):self.parts.append('&'+name+';')
     def handle_charref(self,name):self.parts.append('&#'+name+';')

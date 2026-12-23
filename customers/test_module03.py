@@ -1,7 +1,7 @@
 """MODULE 03 behavior, HTTP permissions, snapshots and PostgreSQL races."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import time, timedelta
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from io import StringIO
 from threading import Barrier
 from unittest.mock import patch
@@ -11,7 +11,7 @@ from django.contrib.auth.models import User, Group, Permission
 from django.core.exceptions import ValidationError, PermissionDenied
 from django.core.management import call_command
 from django.db import connection, connections, transaction, IntegrityError
-from django.test import TestCase, TransactionTestCase, Client
+from django.test import TestCase, TransactionTestCase, Client, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from .models import Booking, BookingItem, Area, RestaurantTable, MenuItem, Category, Order, OrderItem, Invoice, Payment, StockMovement, Ingredient
@@ -50,12 +50,13 @@ class OrderFixtures:
         for state in ('CONFIRMED','PREPARING','COMPLETED'):
             if state=='COMPLETED':
                 for item in order.items.all():
-                    transition_kitchen_item(order.pk,item.pk,'PREPARING',actor=self.staff)
-                    transition_kitchen_item(order.pk,item.pk,'READY',actor=self.staff)
+                    transition_kitchen_item(order.pk,item.pk,'PREPARING',actor=self.admin)
+                    transition_kitchen_item(order.pk,item.pk,'READY',actor=self.admin)
             transition_order(order.pk,state,actor=self.staff)
             if state==status: break
 
 
+@override_settings(MEMBERSHIP_DISCOUNTS_ENABLED=True)
 class Module03ServiceTests(OrderFixtures,TestCase):
     @classmethod
     def setUpTestData(cls): cls.initialize()
@@ -63,8 +64,8 @@ class Module03ServiceTests(OrderFixtures,TestCase):
     def test_open_links_customer_table_actor_and_default_money(self):
         booking=self.reserve(); order=self.open(booking)
         self.assertEqual((order.booking_id,order.customer_id,order.table_id,order.created_by_id),(booking.pk,self.customer.pk,self.table.pk,self.staff.pk))
-        self.assertEqual((order.status,order.order_type,order.discount_amount),('PENDING','DINE_IN',0))
-        self.assertEqual((order.subtotal,order.total_amount),(Decimal('987001'),Decimal('987001')))
+        self.assertEqual((order.status,order.order_type,order.discount_amount),('PENDING','DINE_IN',Decimal('29610.03')))
+        self.assertEqual((order.subtotal,order.total_amount),(Decimal('987001'),Decimal('957390.97')))
         self.assertTrue(order.order_number.startswith('ORD-'))
         original=order.order_number
         transition_order(order.pk,'CONFIRMED',actor=self.staff)
@@ -116,7 +117,7 @@ class Module03ServiceTests(OrderFixtures,TestCase):
         line=add_order_item(order.pk,actor=self.staff,menu_item_id=self.menu.pk,quantity=3,note='Không cay')
         order.refresh_from_db()
         self.assertEqual((line.source,line.item_name,line.unit_price,line.line_total),('DIRECT',self.menu.name,self.menu.price,self.menu.price*3))
-        self.assertEqual((order.subtotal,order.total_amount),(line.line_total,line.line_total))
+        self.assertEqual((order.subtotal,order.total_amount),(line.line_total,Decimal('1015591.45')))
 
     def test_direct_same_menu_keeps_preorder_and_new_price_separate(self):
         order=self.open(); old=order.items.get(menu_item=self.menu)
@@ -147,7 +148,7 @@ class Module03ServiceTests(OrderFixtures,TestCase):
         update_order_item(order.pk,line.pk,actor=self.staff,quantity=3)
         line.refresh_from_db(); self.assertEqual(line.line_total,Decimal('1047001.50'))
         remove_order_item(order.pk,line.pk,actor=self.staff)
-        order.refresh_from_db(); self.assertEqual((order.subtotal,order.total_amount),(289000,289000))
+        order.refresh_from_db(); self.assertEqual((order.subtotal,order.total_amount),(289000,Decimal('280330')))
         remove_order_item(order.pk,order.items.get().pk,actor=self.staff)
         order.refresh_from_db(); self.assertEqual(order.total_amount,0)
         self.assertEqual(booking.preorder_items.count(),2)
@@ -234,6 +235,7 @@ class Module03ServiceTests(OrderFixtures,TestCase):
         self.assertEqual(MenuItem.objects.count(),45); self.assertEqual(Category.objects.count(),19)
 
 
+@override_settings(MEMBERSHIP_DISCOUNTS_ENABLED=True)
 class Module03HTTPTests(OrderFixtures,TestCase):
     @classmethod
     def setUpTestData(cls): cls.initialize()
@@ -254,7 +256,7 @@ class Module03HTTPTests(OrderFixtures,TestCase):
             self.client.force_login(actor)
             response=self.client.post(reverse('admin_booking_open_order',args=[booking.pk]),{'table_id':999,'customer_id':self.admin.pk,'order_number':'FAKE','status':'COMPLETED','discount_amount':999})
             order=Order.objects.get(); self.assertRedirects(response,reverse('admin_order_detail',args=[order.pk]))
-            self.assertEqual((order.table_id,order.customer_id,order.status,order.discount_amount),(self.table.pk,self.customer.pk,'PENDING',0))
+            self.assertEqual((order.table_id,order.customer_id,order.status,order.discount_amount),(self.table.pk,self.customer.pk,'PENDING',Decimal('29610.03')))
             response=self.client.get(response.url)
             self.assertContains(response,order.order_number); self.assertContains(response,'server-content')
             self.assertEqual(response.context['admin_page'],'orders')
@@ -278,7 +280,7 @@ class Module03HTTPTests(OrderFixtures,TestCase):
         order=self.open(); self.client.force_login(self.staff)
         self.client.post(reverse('admin_order_item_add',args=[order.pk]),{'menu_item':self.menu.pk,'quantity':3,'unit_price':1,'item_name':'FAKE','source':'PREORDER','line_total':1,'subtotal':1,'discount_amount':1,'total_amount':1})
         line=order.items.get(source='DIRECT'); self.assertEqual((line.item_name,line.unit_price,line.line_total),(self.menu.name,self.menu.price,self.menu.price*3))
-        order.refresh_from_db(); self.assertEqual(order.total_amount,Decimal('2034002.50')); self.assertEqual(order.discount_amount,0)
+        order.refresh_from_db(); self.assertEqual(order.subtotal, Decimal('2034002.50')); self.assertEqual(order.total_amount,Decimal('1972982.42')); self.assertEqual(order.discount_amount,Decimal('61020.08'))
 
     def test_all_mutations_post_only_and_csrf(self):
         booking=self.reserve(); order=self.open(booking); line=order.items.first()
@@ -335,6 +337,7 @@ class Module03HTTPTests(OrderFixtures,TestCase):
         self.assertEqual(dashboard.context['business_summary']['revenue_today'],0)
 
 
+@override_settings(MEMBERSHIP_DISCOUNTS_ENABLED=True)
 class Module03ConcurrencyTests(OrderFixtures,TransactionTestCase):
     def setUp(self): self.initialize()
 
@@ -371,7 +374,10 @@ class Module03ConcurrencyTests(OrderFixtures,TransactionTestCase):
                           lambda actor:update_order_item(order.pk,item.pk,actor=actor,quantity=4).pk])
         self.assertEqual(result,[item.pk,item.pk]); order.refresh_from_db(); item.refresh_from_db()
         self.assertIn(item.quantity,(3,4))
-        self.assertEqual(order.total_amount,sum(order.items.values_list('line_total',flat=True)))
+        self.assertEqual(order.subtotal,sum(order.items.values_list('line_total',flat=True)))
+        expected_discount = (order.subtotal * Decimal('.03')).quantize(Decimal('.01'), rounding=ROUND_HALF_UP)
+        self.assertEqual(order.discount_amount, expected_discount)
+        self.assertEqual(order.total_amount, order.subtotal - expected_discount)
 
 
 class Module03MigrationTests(TransactionTestCase):

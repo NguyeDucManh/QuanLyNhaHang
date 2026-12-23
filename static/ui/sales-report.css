@@ -1,0 +1,49 @@
+.sales-report { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; max-width: 100%; gap: 14px; padding: clamp(12px, 2vw, 24px); background: #f4f6f2; border: 1px solid #dde6dd; border-radius: 16px; color: #17382e; }
+.sales-report h1, .sales-report h2 { margin: 0; }
+.sales-report h1 { font-size: clamp(1.25rem, 2vw, 1.7rem); }
+.sales-report h2 { font-size: 1rem; margin-bottom: 10px; }
+.sales-filters, .sales-section, .sales-kpis article { background: #fff; padding: 12px; border: 1px solid #dde6dd; border-radius: 10px; min-width: 0; }
+.sales-filters { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto auto; gap: 12px; align-items: end; }
+.sales-filters label { display: grid; gap: 6px; min-width: 0; }
+.sales-date, .sales-filters button, .sales-filters a { min-height: 44px; box-sizing: border-box; display: flex; align-items: center; }
+.sales-filters button, .sales-filters a { justify-content: center; margin: 0; }
+.sales-date { position: relative; border: 1px solid #dde6dd; border-radius: 8px; padding: 0 30px 0 12px; }
+.sales-date::after { content: "▾"; position: absolute; right: 12px; pointer-events: none; }
+.sales-date:focus-within { outline: 2px solid #287557; outline-offset: 2px; }
+.sales-date input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.sales-kpis { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 10px; }
+.sales-kpis strong { display: block; font-size: 1.12rem; margin-top: 4px; }
+.sales-table-scroll { min-width: 0; max-width: 100%; overflow: auto; }
+.sales-report table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.sales-report :is(th,td) { border: 1px solid #dde6dd; padding: 7px 9px; text-align: left; }
+.sales-report th { background: #ecf2eb; }
+.sales-report .sales-number { text-align: right; white-space: nowrap; }
+.sales-report tbody tr:hover { background: #f4f6f2; }
+@media (max-width: 700px) {
+  .sales-filters, .sales-kpis { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .sales-filters > * { min-width: 0; }
+  .sales-report :is(th,td) { padding: 6px; }
+}
+
+@media (max-width: 700px) {
+  .sales-report table { table-layout: fixed; font-size: .8rem; }
+  .sales-report th { white-space: normal; overflow-wrap: anywhere; }
+  .sales-report td { overflow-wrap: anywhere; }
+  .sales-report :is(th, td):first-child { width: 37%; }
+  .sales-report table:has(th:nth-child(4)) :is(th, td):first-child { width: 33%; }
+}
+
+@media (max-width: 700px) {
+  .sales-report .sales-table-scroll :is(th, td):not(.sales-number),
+  .sales-report .sales-table-scroll th.sales-number { white-space: normal !important; }
+  .sales-report .sales-table-scroll table:not(:has(th:nth-child(3))) :is(th,td):first-child { width: 60%; }
+  .sales-report .sales-table-scroll table:has(th:nth-child(3)):not(:has(th:nth-child(4))) :is(th,td):nth-child(2) { width: 22%; }
+}
+
+
+.sales-report .sales-total-row td { font-weight: 700; background: #ecf2eb; }
+@media (max-width: 700px) {
+  .sales-report .sales-table-scroll .sales-revenue-table :is(th,td):first-child { width: 12%; }
+  .sales-report .sales-table-scroll .sales-revenue-table :is(th,td):nth-child(2) { width: 26%; }
+  .sales-report .sales-table-scroll .sales-revenue-table :is(th,td):nth-child(3) { width: 26%; }
+}

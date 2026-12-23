@@ -4,7 +4,7 @@ from channels.db import database_sync_to_async
 from django.contrib.auth import get_user
 from django.contrib.sessions.backends.db import SessionStore
 from .models import Order, Invoice
-from .rbac import has_capability, scope_service_orders
+from .rbac import can_change_kitchen, get_role, has_capability, scope_service_orders
 from .realtime import KITCHEN_GROUP, order_group, PAYMENTS_GROUP, invoice_group, INVENTORY_GROUP
 
 
@@ -23,7 +23,9 @@ class ManagementUpdatesConsumer(AsyncJsonWebsocketConsumer):
             return True
         if not has_capability(user,'customers.view_orderitem'):
             return False
-        return self.stream=='kitchen' or scope_service_orders(Order.objects.filter(pk=self.order_id),user).exists()
+        if self.stream == 'kitchen':
+            return can_change_kitchen(user)
+        return scope_service_orders(Order.objects.filter(pk=self.order_id),user).exists()
 
     async def connect(self):
         self.stream=self.scope['url_route']['kwargs']['stream']
@@ -65,7 +67,9 @@ class InventoryUpdatesConsumer(ManagementUpdatesConsumer):
         key=self.scope.get('session').session_key if self.scope.get('session') is not None else None
         if not key: return False
         user=get_user(SimpleNamespace(session=SessionStore(session_key=key)))
-        return any(has_capability(user,'customers.'+p) for p in ('view_ingredient','view_stockmovement','view_purchaseorder'))
+        return get_role(user) in ('ADMIN', 'MANAGER') and any(
+            has_capability(user,'customers.'+p) for p in ('view_ingredient','view_stockmovement','view_purchaseorder')
+        )
 
 
 class ControlCenterUpdatesConsumer(AsyncJsonWebsocketConsumer):

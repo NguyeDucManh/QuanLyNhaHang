@@ -61,7 +61,7 @@ def preferences(query, previous=None):
     return filters, unresolved
 
 
-def verified_recommendations(filters, user, *, skip=(), limit=12, **context):
+def verified_recommendations(filters, user, *, skip=(), limit=12, budget_plan=False, **context):
     from .hybrid_service import operational_recommend
     menu = MenuItem.objects.filter(is_available=True, category__is_active=True, price__isnull=False)
     upper_lookup = 'price__lt' if filters.get('max_exclusive') else 'price__lte'
@@ -70,6 +70,7 @@ def verified_recommendations(filters, user, *, skip=(), limit=12, **context):
             menu = menu.filter(**{lookup: filters[key]})
     menu = menu.exclude(pk__in=skip).select_related('category').prefetch_related('recipe_lines__ingredient')
     reasons = {}
+    matching = []
     for item in menu:
         name = normalize(item.name)
         description = normalize(item.description)
@@ -112,6 +113,33 @@ def verified_recommendations(filters, user, *, skip=(), limit=12, **context):
             continue
         reason = evidence[flavor][0] if flavor else 'Phù hợp với bộ lọc thực đơn'
         reasons[item.pk] = reason
+        matching.append(item)
+    if budget_plan:
+        from collections import defaultdict
+        from customers.menu_service import recipe_stock
+
+        recipes, pending = recipe_stock()
+        reserved = defaultdict(int, pending)
+        for dish_id, quantity in (context.get('cart') or {}).items():
+            for line in recipes.get(dish_id, ()):
+                reserved[line.ingredient_id] += quantity * line.quantity_required
+        remaining = filters['max_price']
+        plan = []
+        for item in sorted(matching, key=lambda item: (item.price, item.pk)):
+            lines = list(item.recipe_lines.all())
+            if item.price > remaining or not lines or any(
+                not line.ingredient.is_active or line.quantity_required <= 0 or
+                line.ingredient.current_stock - reserved[line.ingredient_id] < line.quantity_required
+                for line in lines
+            ):
+                continue
+            plan.append({'item': item, 'reason': reasons[item.pk]})
+            remaining -= item.price
+            for line in lines:
+                reserved[line.ingredient_id] += line.quantity_required
+            if len(plan) >= limit:
+                break
+        return plan
     rows = operational_recommend(user, n=limit, allowed=reasons, **context)['recommendations']
     for row in rows:
         if filters:

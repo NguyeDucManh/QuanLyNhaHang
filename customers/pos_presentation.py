@@ -1,6 +1,6 @@
 """Read-only table workspace. No table, booking or order state is changed here."""
 from django.utils import timezone
-from .models import RestaurantTable, Booking, Order, Message
+from .models import RestaurantTable, Booking, Order, AuditLog
 from .rbac import has_capability, scope_service_orders
 
 
@@ -23,9 +23,13 @@ def workspace(request):
         for order in orders:
             lines = [item for item in order.items.all() if item.kitchen_status in ('QUEUED', 'PREPARING', 'READY')]
             if lines:
-                kitchen_orders.append({'order': order, 'items': lines, 'states': ' '.join(sorted({item.kitchen_status for item in lines}))})
+                stages = {
+                    ('SERVED' if item.extras.get('served_at') else 'READY') if item.kitchen_status == 'READY' else 'QUEUED'
+                    for item in lines
+                }
+                kitchen_orders.append({'order': order, 'items': lines, 'states': ' '.join(sorted(stages))})
     kitchen_orders = kitchen_orders[:8]
-    kitchen_counts = {state: sum(state in group['states'].split() for group in kitchen_orders) for state in ('QUEUED', 'PREPARING', 'READY')}
+    kitchen_counts = {state: sum(state in group['states'].split() for group in kitchen_orders) for state in ('QUEUED', 'READY', 'SERVED')}
     from .service_dispatch import enabled, live_assignments, roster
     my_service = []
     if enabled() and can_orders:
@@ -33,10 +37,9 @@ def workspace(request):
         my_service = list(live_assignments().filter(work_schedule_id__in=checked_in).select_related(
             'table', 'order').prefetch_related('order__items'))
         for assignment in my_service:
-            suffix = f' · Bàn {assignment.table.code} · Đơn {assignment.order.order_number}'
-            assignment.support_messages = Message.objects.filter(
-                conversation__participants=request.user, sender_id=assignment.order.customer_id,
-                content__in=['Gọi nhân viên hỗ trợ' + suffix, 'Yêu cầu thanh toán' + suffix],
+            assignment.service_notices = AuditLog.objects.filter(
+                entity_type='Order', entity_id=str(assignment.order_id),
+                action__in=('TABLE_PAYMENT_REQUESTED', 'TABLE_ASSISTANCE_REQUESTED'),
             ).order_by('-created_at')[:5]
     return {**{k:v for k,v in state.items() if k.startswith('pos_')}, 'pos_enabled': can_tables, 'pos_tables': tables, 'pos_counts': counts, 'pos_selected': selected,
             'pos_kitchen_orders': kitchen_orders, 'pos_kitchen_counts': kitchen_counts,

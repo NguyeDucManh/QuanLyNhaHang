@@ -1,7 +1,7 @@
 from datetime import datetime, time, timedelta
 from io import StringIO
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, BoundedSemaphore
 from unittest.mock import Mock
 import importlib
 from django.apps import apps
@@ -181,6 +181,7 @@ class BookingServiceTests(BookingFixtures, TestCase):
             overlaps(1,end,start)
         self.assertEqual(Booking.objects.count(),0)
 
+    @override_settings(BOOKING_DEPOSIT_REQUIRED=True)
     def test_customer_ignores_untrusted_table_user_status_capacity_and_end(self):
         self.client.force_login(self.customer)
         other=User.objects.create_user('other-customer')
@@ -190,7 +191,8 @@ class BookingServiceTests(BookingFixtures, TestCase):
         booking=Booking.objects.get()
         self.assertEqual(booking.user_id,self.customer.pk)
         self.assertEqual(booking.table_id,self.small.pk)
-        self.assertEqual(booking.status,'CONFIRMED')
+        self.assertEqual(booking.status,'PENDING_DEPOSIT')
+        self.assertEqual(booking.deposit.amount, 200000)
         self.assertEqual(booking.end_time-booking.start_time,timedelta(minutes=120))
 
     def test_customer_no_table_error_and_scoped_history(self):
@@ -313,3 +315,37 @@ class BookingConcurrencyTests(BookingFixtures,TransactionTestCase):
             results=[a.result(timeout=15),b.result(timeout=15)]
         self.assertEqual(sorted(r[0] for r in results),['created','unavailable'])
         self.assertEqual(Booking.objects.count(),1)
+
+    def test_concurrent_requests_cannot_overbook_twenty_tables(self):
+        for index in range(19):
+            RestaurantTable.objects.create(area=self.small.area, code=f'LOAD-{index:02}', capacity=2)
+
+        def reserve_many(count, day):
+            gate = Barrier(count)
+            database_slots = BoundedSemaphore(24)
+
+            def reserve():
+                gate.wait(timeout=20)
+                with database_slots:
+                    try:
+                        return create_booking(
+                            user=self.customer, name='Kiểm thử', phone='0912345678',
+                            date=day, time=time(18), guests=2,
+                        ).table_id
+                    except ValidationError as exc:
+                        self.assertIn(NO_TABLE_MESSAGE, str(exc))
+                        return None
+                    finally:
+                        connections.close_all()
+
+            with ThreadPoolExecutor(max_workers=count) as pool:
+                futures = [pool.submit(reserve) for _ in range(count)]
+                return [job.result(timeout=60) for job in futures]
+
+        for group, count in enumerate((20, 50, 100)):
+            for attempt in range(3):
+                with self.subTest(concurrent=count, attempt=attempt):
+                    day = self.day + timedelta(days=group * 3 + attempt)
+                    assigned = [table_id for table_id in reserve_many(count, day) if table_id]
+                    self.assertEqual(len(assigned), 20)
+                    self.assertEqual(len(set(assigned)), 20)

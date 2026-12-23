@@ -64,7 +64,23 @@ class StaffPortalTests(Module07Fixtures,TestCase):
         self.assertEqual(response.status_code,302);self.staff.refresh_from_db();self.assertEqual(self.staff.first_name,'Updated');self.assertFalse(self.staff.is_superuser);self.assertEqual(self.staff.username,oldusername);self.manager.refresh_from_db();self.assertNotEqual(self.manager.first_name,'Updated')
     def test_profile_does_not_expose_embeddings_or_permission_dump(self):
         response=self.client.get(reverse('customer_profile'));self.assertEqual(response.status_code,200)
-        self.assertNotContains(response,'FaceEmbedding');self.assertNotContains(response,'user_permissions');self.assertEqual(response.content.decode().count('name="first_name"'),1)
+        self.assertNotContains(response,'FaceEmbedding')
+        self.assertNotContains(response,'user_permissions')
+        self.assertContains(response, 'name="full_name"', count=1)
+        self.assertNotContains(response, 'name="first_name"')
+
+    def test_single_name_updates_only_the_account_contact(self):
+        employee_name, phone = self.employee.full_name, self.employee.phone
+        response = self.client.post(reverse('customer_profile'), {
+            'full_name': '  Vũ  Thị Kim Anh ', 'email': 'staff-contact@example.test',
+            'phone': '0900000000', 'employee_code': 'SPOOF',
+        })
+        self.assertRedirects(response, reverse('customer_profile'))
+        self.staff.refresh_from_db()
+        self.employee.refresh_from_db()
+        self.assertEqual(self.staff.get_full_name(), 'Vũ Thị Kim Anh')
+        self.assertEqual(self.staff.email, 'staff-contact@example.test')
+        self.assertEqual((self.employee.full_name, self.employee.phone), (employee_name, phone))
     def test_staff_payroll_restricted_even_with_view_permission(self):
         other=Employee.objects.create(user=self.manager,employee_code='OTHER',full_name='Other',position=self.position,hire_date=self.day)
         payroll=Payroll.objects.create(employee=other,period=self.period,base_salary=100,earned_base=0,overtime_pay=0,allowance=0,bonus=0,deduction=0,gross_salary=0,net_salary=0)
@@ -78,8 +94,8 @@ class StaffPortalTests(Module07Fixtures,TestCase):
         conversation=create_conversation(actor=self.manager,recipient_id=self.staff.pk)
         send_message(actor=self.manager,conversation_id=conversation.pk,content='A private message',request_key=uuid.uuid4())
         self.assertEqual(unread_counts(self.staff).get(conversation.pk),1)
-        response=self.client.get(reverse('chat_detail',args=[conversation.pk]));self.assertContains(response,'human-message-bubble');self.assertEqual(unread_counts(self.staff).get(conversation.pk,0),0)
-        self.client.force_login(self.customer);self.assertEqual(self.client.get(reverse('chat_detail',args=[conversation.pk])).status_code,404)
+        response=self.client.get(f'/chat/{conversation.pk}/');self.assertEqual(response.status_code,404);self.assertEqual(unread_counts(self.staff).get(conversation.pk,0),1)
+        self.client.force_login(self.customer);self.assertEqual(self.client.get(f'/chat/{conversation.pk}/').status_code,404)
     def test_dashboard_query_count_does_not_grow_per_shift(self):
         self.approved_schedule()
         request=RequestFactory().get('/staff/');request.user=self.staff

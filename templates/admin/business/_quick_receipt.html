@@ -1,0 +1,18 @@
+<div data-popup-content tabindex="-1">
+  <form class="resource-form" data-quick-receipt method="post" action="{% url 'admin_quick_receipt' ingredient.pk %}">
+    {% csrf_token %}{{ form.request_key }}{{ form.non_field_errors }}
+    <div class="business-line">
+      <div class="resource-field">{{ form.ingredient.label_tag }}{{ form.ingredient }}{{ form.ingredient.errors }}
+        <small>Đơn vị <span data-quick-unit>{{ ingredient.get_unit_display }}</span></small>
+      </div>
+      <div class="resource-field">{{ form.quantity.label_tag }}{{ form.quantity }}{{ form.quantity.errors }}</div>
+      <div class="resource-field"><label for="{{ form.unit_price.id_for_label }}">Đơn giá (VND)</label>{{ form.unit_price }}{{ form.unit_price.errors }}</div>
+      <div class="resource-field">{{ form.date.label_tag }}{{ form.date }}{{ form.date.errors }}</div>
+      <div class="resource-field">{{ form.supplier.label_tag }}{{ form.supplier }}{{ form.supplier.errors }}</div>
+      <div class="resource-field">{{ form.note.label_tag }}{{ form.note }}{{ form.note.errors }}</div>
+    </div>
+    <p>Tổng tiền <output data-quick-total aria-live="polite">0 VND</output></p>
+    {{ catalog|json_script:"quick-receipt-catalog" }}
+    <button class="primary-button" data-action-tone="add">Tạo phiếu nhập</button>
+  </form>
+</div>

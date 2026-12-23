@@ -34,7 +34,7 @@ def decode_qr_png(pixels):
     return ''
 
 
-@override_settings(BOOKING_DEPOSIT_REQUIRED=True, TABLE_QR_BASE_URL='http://192.168.1.10:8000')
+@override_settings(BOOKING_DEPOSIT_REQUIRED=True, TABLE_QR_AUTO_CONFIRM=False, TABLE_QR_BASE_URL='http://192.168.1.10:8000')
 class TableQrBookingTests(Module07Fixtures, TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -45,6 +45,29 @@ class TableQrBookingTests(Module07Fixtures, TestCase):
         self.client.force_login(self.customer)
         self.data = {'name': 'Khách', 'phone': '0912345678', 'date': str(timezone.localdate() + timedelta(days=3)),
                      'time': '18:00', 'guests': 2, 'selected_table': self.table.pk, 'intent': 'confirm'}
+
+    def test_guest_qr_cart_and_table_survive_customer_login(self):
+        from django.conf import settings
+
+        self.customer.set_password('isolated-qr-fixture-password')
+        self.customer.save(update_fields=['password'])
+        guest = Client()
+        guest.get(reverse('table_qr_scan', args=[self.table.qr_token]))
+        add = reverse('update_cart', args=[self.menu.pk])
+        self.assertEqual(guest.post(add, {'quantity': 2}, HTTP_ACCEPT='application/json').status_code, 200)
+        cart_url = reverse('customer_cart')
+        self.assertContains(guest.get(cart_url), 'Đăng nhập để gửi món cho bàn')
+        session_before = guest.cookies[settings.SESSION_COOKIE_NAME].value
+        login_url = reverse('login') + '?next=' + cart_url
+        response = guest.post(login_url, {'username': self.customer.username,
+                                         'password': 'isolated-qr-fixture-password'})
+        self.assertRedirects(response, cart_url)
+        self.assertNotEqual(guest.cookies[settings.SESSION_COOKIE_NAME].value, session_before)
+        cart = guest.get(cart_url)
+        self.assertEqual(cart.context['qr_table'].pk, self.table.pk)
+        self.assertEqual(cart.context['qr_cart_count'], 2)
+        self.assertContains(cart, 'Bàn chưa được nhân viên mở phục vụ')
+        self.assertNotIn('qr_checkout', cart.context)
 
     def test_home_opens_floor_and_keeps_cart(self):
         response = self.client.get('/')
@@ -266,6 +289,8 @@ class TableQrBookingTests(Module07Fixtures, TestCase):
         operator = Client()
         operator.force_login(self.manager)
         self.assertContains(operator.get(reverse('admin_orders')), order.order_number)
+        self.assertEqual(operator.get(reverse('admin_kitchen')).status_code, 403)
+        operator.force_login(self.admin)
         self.assertContains(operator.get(reverse('admin_kitchen')), order.order_number)
 
     @override_settings(TABLE_QR_AUTO_CONFIRM=True)
@@ -303,7 +328,7 @@ class TableQrBookingTests(Module07Fixtures, TestCase):
         self.assertEqual(order.items.get().kitchen_status, 'QUEUED')
         self.assertContains(self.client.get(response.url), 'GỌI MÓN THÀNH CÔNG!')
         self.assertEqual(self.client.post(endpoint, {'checkout': checkout}).url, response.url)
-        transition_kitchen_item(order.pk, order.items.get().pk, 'PREPARING', actor=self.manager)
+        transition_kitchen_item(order.pk, order.items.get().pk, 'PREPARING', actor=self.admin)
         self.add_to_cart()
         next_checkout = self.client.get('/cart/').context['qr_checkout']
         new_receipt = self.client.post(endpoint, {'checkout': next_checkout})
@@ -373,8 +398,8 @@ class TableQrBookingTests(Module07Fixtures, TestCase):
         self.add_to_cart()
         stale_key = self.client.get('/cart/').context['qr_checkout']
         for item in order.items.all():
-            transition_kitchen_item(order.pk, item.pk, 'PREPARING', actor=self.manager)
-            transition_kitchen_item(order.pk, item.pk, 'READY', actor=self.manager)
+            transition_kitchen_item(order.pk, item.pk, 'PREPARING', actor=self.admin)
+            transition_kitchen_item(order.pk, item.pk, 'READY', actor=self.admin)
         transition_order(order.pk, 'COMPLETED', actor=self.manager)
         self.client.post(endpoint, {'checkout': stale_key})
         self.assertEqual(TableOrderSubmission.objects.filter(order=order).count(), 2)
@@ -393,7 +418,7 @@ class TableQrBookingTests(Module07Fixtures, TestCase):
         self.assertContains(waiting, 'Bàn chưa được nhân viên mở phục vụ')
         self.assertContains(waiting, 'Xác nhận gọi món')
         self.assertContains(waiting, 'type="button" disabled aria-describedby="qr-checkout-help"')
-        self.assertContains(waiting, '400 ₫')
+        self.assertContains(waiting, '400 VND')
         order = self.open()
         self.assertNotIn('qr_checkout', self.client.get('/cart/').context)
         transition_order(order.pk, 'CONFIRMED', actor=self.manager)
@@ -412,13 +437,13 @@ class TableQrBookingTests(Module07Fixtures, TestCase):
         self.assertEqual(added.kitchen_status, 'QUEUED')
         self.assertIsNotNone(added.queued_at)
         kitchen = Client()
-        kitchen.force_login(self.staff)
+        kitchen.force_login(self.admin)
         queue = kitchen.get(reverse('admin_kitchen'))
         self.assertEqual(queue.status_code, 200)
         self.assertIn(added.pk, [item.pk for item in queue.context['pagination']])
         for item in order.items.all():
-            transition_kitchen_item(order.pk, item.pk, 'PREPARING', actor=self.manager)
-            transition_kitchen_item(order.pk, item.pk, 'READY', actor=self.manager)
+            transition_kitchen_item(order.pk, item.pk, 'PREPARING', actor=self.admin)
+            transition_kitchen_item(order.pk, item.pk, 'READY', actor=self.admin)
         transition_order(order.pk, 'COMPLETED', actor=self.manager)
         invoice = issue_invoice(order.pk, actor=self.manager)
         self.assertContains(self.client.get(url), reverse('customer_invoice_detail', args=[invoice.pk]))
@@ -430,6 +455,8 @@ class TableQrBookingTests(Module07Fixtures, TestCase):
         confirm_payment(payment.pk, actor=self.manager)
         invoice.refresh_from_db()
         self.assertEqual(invoice.status, 'PAID')
+        self.assertIsNone(invoice.booking_deposit_id)
+        self.assertEqual(invoice.deposit_applied_amount, 0)
 
 
 @override_settings(TABLE_QR_AUTO_CONFIRM=True)

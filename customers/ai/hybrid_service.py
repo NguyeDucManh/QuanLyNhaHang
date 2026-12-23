@@ -34,6 +34,13 @@ def peer_scores(rows, service, key, reference):
     return scores / max(float(scores.max()), 1e-12)
 
 
+def stock_capacity(item):
+    from customers.menu_service import recipe_capacity, recipe_stock
+
+    recipes, pending = recipe_stock()
+    return recipe_capacity(recipes.get(item.pk, ()), pending)
+
+
 def collaborative_weight(service, key, signal):
     history = service.matrix[service.users.index(key)] > 0
     peers = sum(np.count_nonzero(vector) >= 2 and np.any((vector > 0) & history)
@@ -100,13 +107,13 @@ def recommend(user=None,*,n=4,**kwargs):
     scores=alpha*service.scores(key)+(1-alpha)*content_scores(service,key,content)
     return {'mode':'hybrid' if alpha else 'content','recommendations':[{'item':items[i],'score':float(scores[i]),'reason':'Phù hợp với các món bạn từng lựa chọn.' if alpha else 'Phù hợp với nhóm món bạn đã chọn.'} for i in rank(items,scores,history,max(1,min(n,20)))]}
 
-def operational_interactions():
+def operational_interactions(source=None):
     """Use settled, non-simulated purchases; keep partially refunded orders."""
     from django.db.models import F
-    from customers.membership_service import eligible_invoices
+    from customers.settled_sales import eligible_invoices
     from customers.models import Order, OrderItem
 
-    invoices = eligible_invoices().exclude(order__note__startswith=Order.DEMO_TRANSACTION_PREFIX).filter(
+    invoices = eligible_invoices(source=source).filter(
         paid_at__isnull=False, total_amount__gt=F('refunded_total'),
     )
     lines = OrderItem.objects.filter(order__invoice__in=invoices).exclude(
@@ -119,71 +126,97 @@ def operational_interactions():
     return rows
 
 
-def stock_capacity(item):
-    """Return confirmed recipe capacity, or None when recipe data is incomplete."""
-    lines = list(item.recipe_lines.all())
-    known = [int(line.ingredient.current_stock // line.quantity_required)
-             for line in lines if line.ingredient.is_active]
-    if 0 in known:
-        return 0
-    return min(known) if lines and len(known) == len(lines) else None
-
-
-def operational_recommend(user=None, *, n=5, audit=False, evaluate_models=True, allowed=None, skip=(), anchors=(),
-                          strategy='personal', cart=None):
+def operational_recommend(user=None, *, n=5, audit=False, evaluate_models=True, allowed=None, skip=(), anchors=(), source=None,
+                          strategy='personal', cart=None, dining_profile=False):
     from collections import Counter
     from django.utils import timezone
     from customers.menu_service import serialize_item
     from customers.recommendation_service import price_band
 
     items, _, vectors, _ = item_vectors()
-    rows = operational_interactions()
+    rows = operational_interactions(source)
     key = f'real:{user.pk}' if user and user.is_authenticated and user.is_active else ''
     history = [row for row in rows if row['customer_key'] == key]
     if strategy == 'popular':
         key = ''
     result = {'mode': 'cold_start', 'recommendations': []}
-    if audit:
+    if audit or dining_profile:
         categories = Counter()
         favorites = Counter()
+        orders = {}
+        frequency = defaultdict(set)
+        last_order = {}
         for row in history:
-            categories[row['line'].menu_item.category.name] += row['quantity']
-            favorites[row['line'].item_name] += row['quantity']
+            line = row['line']
+            categories[line.menu_item.category.name] += row['quantity']
+            favorites[line.item_name] += row['quantity']
+            order = orders.setdefault(line.order_id, {'order': line.order, 'lines': []})
+            order['lines'].append(line)
+            frequency[line.menu_item_id].add(line.order_id)
+            last_order.setdefault(line.menu_item_id, line.order_id)
         prices = [row['line'].unit_price for row in history]
+        dishes = {}
+        for row in history:
+            line = row['line']
+            dish = dishes.setdefault(line.menu_item_id, {'name': line.item_name, 'portions': 0,
+                                                            'orders': len(frequency[line.menu_item_id])})
+            dish['portions'] += line.quantity
         result.update(history=[row['line'] for row in history[:20]], portions=sum(categories.values()),
+                      dining_orders=list(orders.values()),
+                      frequent_dishes=sorted(dishes.values(), key=lambda dish: (-dish['orders'], -dish['portions'])),
                       categories=categories.most_common(), price_range=(min(prices), max(prices)) if prices else None,
-                      favorites=favorites.most_common(5))
+                      favorites=favorites.most_common(5),
+                      order_count=len({row['line'].order_id for row in history}),
+                      top_categories=categories.most_common(5), extra_categories=categories.most_common()[5:],
+                      category_max=max(categories.values(), default=1))
         if evaluate_models:
             try:
                 training, validation, test = temporal_split(rows)
             except ValueError:
                 result['evaluation'] = None
             else:
+                result['evaluation_periods'] = {
+                    label: (min(stamps), max(stamps))
+                    for label, batch in [('Huấn luyện', training), ('Xác thực', validation), ('Kiểm thử', test)]
+                    if (stamps := [datetime.fromisoformat(row['at']) for row in batch])
+                }
                 result['evaluation'] = {label: evaluate(training + validation, test, items, vectors, weight, peer_only=True)
                                         for label, weight in [('Content-Based', 0), ('Collaborative', 1), ('Hybrid', .5)]}
     if not items:
         return result
     reference = timezone.now()
     service = CollaborativeService().fit(rows, [item.pk for item in items], reference)
-    capacities = {item.pk: stock_capacity(item) for item in items if valid(item)}
+    from .inventory_ai_service import pending_ingredient_usage
+
+    recipes = {item.pk: list(item.recipe_lines.all()) for item in items}
+    demand, _ = pending_ingredient_usage(defaultdict(list, recipes), queued_only=True)
     cart = cart or {}
-    # Account for shared ingredients already needed by quantities in the current cart.
-    demand = defaultdict(int)
     for item in items:
-        for line in item.recipe_lines.all():
+        for line in recipes[item.pk]:
             demand[line.ingredient_id] += line.quantity_required * cart.get(item.pk, 0)
+    details = {}
+    capacities = {}
     for item in items:
-        if item.pk not in capacities:
+        if not valid(item):
             continue
-        remaining = [max(0, int((line.ingredient.current_stock - demand[line.ingredient_id]) // line.quantity_required))
-                     for line in item.recipe_lines.all() if line.ingredient.is_active]
-        if 0 in remaining:
-            capacities[item.pk] = 0
-        elif capacities[item.pk] is not None:
-            capacities[item.pk] = min(remaining)
+        lines = recipes[item.pk]
+        limits = []
+        for line in lines:
+            available = max(0, line.ingredient.current_stock - demand[line.ingredient_id])
+            if not line.ingredient.is_active:
+                available = 0
+            limits.append({'ingredient': line.ingredient, 'available': available,
+                           'required': line.quantity_required,
+                           'portions': int(available // line.quantity_required)})
+        limiting = min(limits, key=lambda row: row['portions'], default=None)
+        portions = limiting['portions'] if lines and limiting else None
+        capacities[item.pk] = portions
+        details[item.pk] = limiting
     skipped = set(skip)
     candidates = {pk for pk, capacity in capacities.items()
                   if capacity != 0 and pk not in skipped and (allowed is None or pk in allowed)}
+    if dining_profile:
+        candidates = {pk for pk in candidates if capacities[pk] is not None}
     owned = {row['menu_item_id'] for row in history} if key else set()
     content = content_scores(service, key, vectors)
     # Collaborative evidence must come from other customers.
@@ -201,9 +234,22 @@ def operational_recommend(user=None, *, n=5, audit=False, evaluate_models=True, 
     popularity = Counter()
     for row in rows:
         popularity[row['menu_item_id']] += row['quantity']
+    if dining_profile and owned:
+        portions = Counter()
+        for row in history:
+            portions[row['menu_item_id']] += row['quantity']
+        positions = {pk: index for index, pk in enumerate(last_order)}
+        preferred = sorted(
+            (i for i, item in enumerate(items) if item.pk in candidates and item.pk in frequency),
+            key=lambda i: (-len(frequency[items[i].pk]), -portions[items[i].pk],
+                           positions[items[i].pk], -scores[i]),
+        )[:n]
+    else:
+        preferred = []
     selected = rank(items, scores, owned, n, allowed=candidates) if owned or indexes else sorted(
         (i for i, item in enumerate(items) if item.pk in candidates), key=lambda i: (-popularity[items[i].pk], items[i].pk),
     )[:n]
+    selected = (preferred + [i for i in selected if i not in preferred])[:n]
     result.update(mode='hybrid' if alpha else 'content' if owned else 'cold_start', alpha=alpha)
     counts = Counter()
     bought = [item for item in items if item.pk in owned]
@@ -225,12 +271,22 @@ def operational_recommend(user=None, *, n=5, audit=False, evaluate_models=True, 
             reasons.append('Có liên quan đến món đang xem hoặc đang chọn.')
         if not reasons:
             reasons.append(f'{popularity[item.pk]} phần đã thanh toán.' if popularity[item.pk] else 'Món đang phục vụ trong thực đơn.')
+        if dining_profile:
+            if owned and item.pk in frequency:
+                count = len(frequency[item.pk])
+                reasons = [f'Khách đã gọi món này trong {count} đơn hàng.']
+                if last_order[item.pk] == next(iter(orders)):
+                    reasons.append('Có trong đơn gần nhất.')
+            else:
+                reasons = reasons[:1]
         adjusted = float(scores[i] - .12 * counts[item.category_id]) if owned else None
         counts[item.category_id] += 1
         capacity = capacities[item.pk]
-        stock_label = 'Chưa xác minh tồn kho' if capacity is None else f'Tồn theo công thức: {capacity} phần'
-        result['recommendations'].append({'item': item, 'dish': {**serialize_item(item), 'stock_label': stock_label},
-            'capacity': capacity, 'reason': ' '.join(reasons),
+        stock_label = 'Chưa xác minh tồn kho' if capacity is None else f'Số suất có thể chế biến: {capacity} phần'
+        result['recommendations'].append({'item': item, 'dish': {
+            **serialize_item(item, capacity=capacity), 'stock_label': stock_label,
+        },
+            'capacity': capacity, 'limiting': details[item.pk], 'reason': ' '.join(reasons),
             'score': float(scores[i]) if owned else None, 'content': float(content[i]) if owned else None,
             'collaborative': float(collaborative[i]) if alpha else None, 'rank_score': adjusted})
     return result

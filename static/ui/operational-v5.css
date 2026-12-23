@@ -58,3 +58,22 @@ body[data-admin-page="ai-forecast"] .sr-v5,body[data-admin-page="ai-inventory"] 
 
 .sr-v5 .v5-schedule-tabs {display:flex;gap:8px;flex-wrap:wrap}
 .sr-v5 .v5-schedule-tabs [aria-current="page"]{background:#124d3d;color:white}
+
+.v5-warehouse .v5-stock-distribution {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+  gap: .75rem;
+}
+.v5-warehouse .v5-stock-distribution > div {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: .35rem .5rem;
+  padding: .65rem .75rem;
+  border: 1px solid #dde6dd;
+  border-radius: .75rem;
+}
+.v5-warehouse .v5-stock-distribution meter {
+  grid-column: 1 / -1;
+  width: 100%;
+  accent-color: #124d3d;
+}

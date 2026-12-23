@@ -63,12 +63,7 @@ def _allowed(user, role, permission):
 
 
 def can_change_kitchen(user):
-    if not all(has_capability(user, f'customers.{name}') for name in ('change_order','change_orderitem')):
-        return False
-    employee = getattr(user, 'employee', None)
-    if get_role(user) != 'STAFF' or not employee or employee.position.name.casefold() == 'bếp':
-        return True
-    return user.user_permissions.filter(content_type__app_label='customers', codename='change_orderitem').exists()
+    return get_role(user) == 'ADMIN'
 
 
 def scope_service_orders(queryset, user):
@@ -148,7 +143,8 @@ def management_access(user):
         'view_tables': allowed( 'customers.view_restauranttable'),
         'view_bookings': allowed( 'customers.view_booking'),
         'view_orders':allowed('customers.view_order'),
-        'view_kitchen':allowed('customers.view_order') and allowed('customers.view_orderitem'),
+        'view_kitchen': role == 'ADMIN',
+        'view_order_items': allowed('customers.view_orderitem'),
         'view_payments':allowed('customers.view_invoice'),
         'view_ingredients':allowed('customers.view_ingredient'),
         'view_suppliers':allowed('customers.view_supplier'),
@@ -157,7 +153,7 @@ def management_access(user):
         'view_stock_alerts':allowed('customers.view_ingredient'),
     }
     access.update({key:allowed('customers.view_'+model) for key,model in {'toppings':'topping','combos':'combo','combo-items':'comboitem','reviews':'review','restaurant-info':'restaurantinfo','employees':'employee','positions':'position','shifts':'shift','schedules':'workschedule','attendance':'attendance','payroll':'payroll','periods':'payrollperiod'}.items()})
-    access.update({key:allowed('customers.'+permission) for key,permission in {'purchase-orders':'view_purchaseorder','food-cost':'view_recipeingredient','loyalty':'view_customerloyalty','audit-log':'view_auditlog','waitlist':'view_bookingwaitlist','booking-operations':'view_booking','transfer-table':'transfer_table'}.items()})
+    access.update({key:allowed('customers.'+permission) for key,permission in {'purchase-orders':'view_purchaseorder','loyalty':'view_customerloyalty','audit-log':'view_auditlog','waitlist':'view_bookingwaitlist','booking-operations':'view_booking','transfer-table':'transfer_table'}.items()})
     access['messages']=role in ('ADMIN','MANAGER','STAFF')
     access['reports']=role in ('ADMIN','MANAGER')
     access['ai-schedule']=role in ('ADMIN','MANAGER') and all(allowed('customers.'+p) for p in ('view_workschedule','add_workschedule','change_workschedule'))

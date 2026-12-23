@@ -1,50 +1,51 @@
-{% extends management_base %}{% load static %}
+﻿{% extends management_base %}{% load static %}
 {% block admin_title %}Lịch làm việc{% endblock %}
-{% block admin_content %}<link rel="stylesheet" href="{% static 'ui/operational-v5.css' %}">
-<header class="module-heading">
-  <div><h1>Lịch làm việc</h1><p>{{ start|date:"d/m/Y" }} · {% if monthly %}Lịch tháng{% else %}Lịch tuần{% endif %}</p></div>
-  <div class="business-actions"><a class="view-button" href="{% url 'module07_list' 'workschedule' %}">Danh sách và duyệt lịch</a><a class="view-button" href="{% url 'ai_schedules' %}">Tạo phương án GA</a></div>
-</header>
-<section class="sr-v5">
-  <h1>Lịch làm việc nhân viên</h1>
-  <div class="v5-grid">
-    {% for employee, query in employee_cards %}
-    <a class="v5-card v5-stack v5-employee" href="?{{ query }}"{% if request.GET.employee == employee.pk|stringformat:'s' %} aria-current="true"{% endif %}>
-      <span class="v5-row"><span class="v5-avatar">{{ employee.employee_code }}</span><span aria-hidden="true">{% if request.GET.employee == employee.pk|stringformat:"s" %}✓{% else %}›{% endif %}</span></span>
-      <strong>{{ employee.full_name }}</strong><span>{{ employee.position.name }}</span>
-    </a>
-    {% endfor %}
-  </div>
-{% if request.GET.employee %}
-  <section class="v5-card v5-stack">
-    {% for employee, query in employee_cards %}{% if request.GET.employee == employee.pk|stringformat:'s' %}<h2>{{ employee.full_name }}</h2>{% endif %}{% endfor %}
-    <p>{{ start|date:"d/m/Y" }} · {% if monthly %}Lịch tháng{% else %}Lịch tuần{% endif %}</p>
-    {% for day, rows in days %}
-    <div class="v5-shift-row">
-      <div><strong>{{ day|date:"l" }}</strong><br><small>{{ day|date:"d/m" }}</small></div>
-      <div>{% for row in rows %}<article class="v5-shift{% if row.start_at|date:'H' >= '17' %} v5-shift-evening{% endif %}"><strong>{{ row.shift.name }}</strong><br><small>{{ row.start_at|date:"H:i" }}–{{ row.end_at|date:"H:i" }} · {{ row.get_status_display }}</small></article>{% empty %}<p class="v5-shift v5-shift-off">Không có ca</p>{% endfor %}</div>
+{% block admin_content %}
+<link rel="stylesheet" href="{% static 'ui/admin-schedule-calendar.css' %}">
+<div class="schedule-calendar">
+  <header class="module-heading">
+    <h1>Lịch làm việc</h1>
+    <div class="business-actions"><a class="view-button" href="{% url 'module07_list' 'workschedule' %}">Danh sách và duyệt lịch</a><a class="view-button schedule-calendar-primary" href="{% url 'ai_schedules' %}">Tạo lịch đề xuất</a></div>
+  </header>
+  <nav class="schedule-calendar-nav" aria-label="Điều hướng lịch">
+    <a class="view-button" href="?{{ previous_query }}">{% if monthly %}Tháng trước{% else %}Tuần trước{% endif %}</a>
+    <div><strong>{{ start|date:"d/m/Y" }} – {{ end|date:"d/m/Y" }}</strong>
+      <a class="view-button" href="?{{ today_query }}">{% if monthly %}Tháng hiện tại{% else %}Tuần hiện tại{% endif %}</a>
     </div>
+    <a class="view-button" href="?{{ next_query }}">{% if monthly %}Tháng sau{% else %}Tuần sau{% endif %}</a>
+  </nav>
+  <dl class="schedule-calendar-kpis">
+    {% for label,value,unit in kpis %}
+      <div class="schedule-kpi schedule-kpi-{{ forloop.counter }}{% if unit == '%' %}{% if value < 50 %} schedule-kpi-low{% elif value < 80 %} schedule-kpi-mid{% else %} schedule-kpi-high{% endif %}{% endif %}">
+        <dt><span aria-hidden="true">{% if forloop.counter == 1 %}▦{% elif forloop.counter == 2 %}✓{% elif forloop.counter == 3 %}!{% elif forloop.counter == 4 %}%{% elif forloop.counter == 5 %}◷{% else %}<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="5" r="2.5"/><path d="M3 14a5 5 0 0 1 10 0"/></svg>{% endif %}</span>{{ label }}</dt>
+        <dd>{{ value|floatformat:"-1" }}{{ unit }}</dd>
+      </div>
     {% endfor %}
-  </section>
-{% endif %}
-</section>
-<div class="business-actions order-kpis">{% for label,value in kpis %}<span>{{ label }} <strong>{{ value }}</strong></span>{% endfor %}</div>
-<form class="resource-search panel" method="get">
-  <label>Ngày <input type="date" name="date" value="{{ start|date:'Y-m-d' }}"></label>
-  <label>Chế độ <select name="view"><option value="week">Tuần</option><option value="month"{% if monthly %} selected{% endif %}>Tháng</option></select></label>
-  <label>Nhân viên <select name="employee"><option value="">Tất cả</option>{% for employee in employees %}<option value="{{ employee.pk }}"{% if request.GET.employee == employee.pk|stringformat:'s' %} selected{% endif %}>{{ employee.full_name }}</option>{% endfor %}</select></label>
-  <label>Vai trò <select name="role"><option value="">Tất cả</option>{% for role in roles %}<option value="{{ role.pk }}"{% if request.GET.role == role.pk|stringformat:'s' %} selected{% endif %}>{{ role.name }}</option>{% endfor %}</select></label>
-  <label>Ca <select name="shift"><option value="">Tất cả</option>{% for shift in shifts %}<option value="{{ shift.pk }}"{% if request.GET.shift == shift.pk|stringformat:'s' %} selected{% endif %}>{{ shift.name }}</option>{% endfor %}</select></label>
-  <button class="view-button">Xem lịch</button>
-</form>
-{% if not request.GET.employee %}<div class="booking-monitor-grid">
-  {% for day, rows in days %}
-  <section class="booking-monitor-table">
-    <h2>{{ day|date:"D d/m" }}</h2>
-    {% for row in rows %}
-    <p><strong>{{ row.start_at|date:"H:i" }}–{{ row.end_at|date:"H:i" }}</strong> · {{ row.shift.name }}<br>{{ row.employee.full_name }} · {{ row.employee.position.name }}{% if row.status == 'DRAFT' %} · Nháp{% endif %}</p>
-    {% empty %}<p>Chưa có lịch phù hợp.</p>{% endfor %}
-  </section>
-  {% endfor %}
+  </dl>
+  <form class="schedule-calendar-filters" method="get">
+    <label>Ngày <input type="text" name="date" value="{{ selected|date:'d/m/Y' }}" pattern="[0-9]{2}/[0-9]{2}/[0-9]{4}" placeholder="dd/mm/yyyy"></label>
+    <label>Chế độ xem <select name="view"><option value="week">Tuần</option><option value="month"{% if monthly %} selected{% endif %}>Tháng</option></select></label>
+    <label>Nhân viên <select name="employee"><option value="">Tất cả</option>{% for employee in employees %}<option value="{{ employee.pk }}"{% if request.GET.employee == employee.pk|stringformat:'s' %} selected{% endif %}>{{ employee.full_name }}</option>{% endfor %}</select></label>
+    <label>Vai trò <select name="role"><option value="">Tất cả</option>{% for role in roles %}<option value="{{ role.pk }}"{% if request.GET.role == role.pk|stringformat:'s' %} selected{% endif %}>{{ role.name }}</option>{% endfor %}</select></label>
+    <label>Ca làm <select name="shift"><option value="">Tất cả</option>{% for shift in shifts %}<option value="{{ shift.pk }}"{% if request.GET.shift == shift.pk|stringformat:'s' %} selected{% endif %}>{{ shift.name }}</option>{% endfor %}</select></label>
+    <button class="view-button schedule-calendar-primary">Xem lịch</button>
+  </form>
+  {% if monthly %}
+    <div class="schedule-calendar-month">
+      {% for day, rows in days %}
+      <section><h2>{{ day|date:"l d/m/Y" }}</h2>
+        {% for row in rows %}<p><strong>{{ row.employee.full_name }}</strong> · {{ row.employee.position.name }}<br>{{ row.shift.name }} · {{ row.start_at|date:"H:i" }}–{{ row.end_at|date:"H:i" }}{% if row.status == 'DRAFT' %} · Nháp{% endif %}</p>{% empty %}<p>Chưa có lịch phù hợp.</p>{% endfor %}
+      </section>
+      {% endfor %}
+    </div>
+  {% else %}
+    {% include 'admin/module07/_schedule_week_table.html' with table_rows=shift_rows table_label='Lịch ba ca chính trong tuần' %}
+    <ul class="schedule-calendar-legend"><li>Đủ người</li><li>Thiếu người</li><li>Số nhân sự tính theo lịch đã duyệt.</li></ul>
+    {% if extra_shift_rows %}
+      <details{% if request.GET.shift %} open{% endif %}><summary>Ca khác</summary>
+        {% include 'admin/module07/_schedule_week_table.html' with table_rows=extra_shift_rows table_label='Lịch các ca khác trong tuần' %}
+      </details>
+    {% endif %}
+  {% endif %}
 </div>
-{% endif %}{% endblock %}
+{% endblock %}

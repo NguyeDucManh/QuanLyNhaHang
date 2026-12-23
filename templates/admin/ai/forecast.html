@@ -1,54 +1,95 @@
 {% extends 'index.html' %}
-{% load static money %}
-{% block admin_title %}Dự báo nhu cầu{% endblock %}
+{% load money static %}
+{% block admin_title %}Dự báo doanh thu{% endblock %}
 {% block admin_content %}
-<link rel="stylesheet" href="{% static 'ui/operational-v5.css' %}">
-<link rel="stylesheet" href="{% static 'ui/demand-dashboard.css' %}">
-<script defer src="{% static 'ui/demand-dashboard.js' %}"></script>
-<section class="sr-v5 demand-dashboard">
-  <header class="v5-row demand-heading"><div><h1>Dự báo nhu cầu</h1><p>Lập kế hoạch chuẩn bị món theo ngày</p></div><a class="view-button" href="{% url 'ai_inventory' %}?days={{ selected_days }}">Xem dự báo nguyên liệu</a></header>
-  <form class="v5-card v5-forecast-filters" method="get">
-    {% include 'admin/ai/_forecast_source.html' %}
-    <label>Kỳ dự báo <select name="days">
-      <option value="7"{% if selected_days == '7' %} selected{% endif %}>7 ngày</option>
-      <option value="14"{% if selected_days == '14' %} selected{% endif %}>14 ngày</option>
-      <option value="30"{% if selected_days == '30' %} selected{% endif %}>30 ngày</option>
-    </select></label>
-    <button class="primary-button">Cập nhật dự báo</button>
-  </form>
-  <p><strong>{{ operational.orders }}</strong> đơn đã thanh toán trước hôm nay · {{ operational.demo_orders }} mô phỏng · {{ operational.observed_days }} ngày có giao dịch.</p>
-  {% if source != 'real' %}<p class="v5-tag v5-pending">Nguồn nghiên cứu có dữ liệu mô phỏng. Đề xuất nhập kho chỉ dùng nguồn vận hành.</p>{% endif %}
-  <section class="v5-grid v5-four" aria-label="Tổng quan dự báo">
-    <article class="v5-tile"><span>Doanh thu hóa đơn dự kiến</span><strong>{% if daily %}{{ totals.revenue|money }}{% else %}—{% endif %}</strong></article>
-    <article class="v5-tile"><span>Đơn dự kiến</span><strong>{{ totals.orders|floatformat:1|default:"—" }}</strong></article>
-    <article class="v5-tile"><span>Phần món dự kiến</span><strong>{{ totals.portions|floatformat:1|default:"—" }}</strong></article>
-    <article class="v5-tile"><span>Ngày cao điểm theo số đơn</span><strong>{{ peak.date|date:"d/m/Y"|default:"—" }}</strong></article>
-  </section>
+<link rel="stylesheet" href="{% static 'ui/demand-dashboard.css' %}?v=bi-1">
+<section class="demand-dashboard forecast-bi" data-server-table-controls>
+  <header class="bi-header">
+    <div><h1>Dự báo doanh thu</h1><p>{{ period_start|date:"d/m/Y" }} – {{ period_end|date:"d/m/Y" }}</p></div>
+    <nav class="bi-switch" aria-label="Kỳ dự báo">{% for link in period_links %}<a href="{{ link.url }}"{% if link.active %} aria-current="true"{% endif %}>{{ link.label }}</a>{% endfor %}</nav>
+    <nav class="bi-switch" aria-label="Thao tác dự báo">
+      <a href="?{{ detail_query }}">Làm mới</a>
+      <a class="bi-inventory" href="{% url 'ai_inventory' %}?days={% if selected_days == '7' %}7{% else %}15{% endif %}{% if source == 'real' %}&amp;scope=operational{% endif %}">Dự báo nguyên liệu →</a>
+    </nav>
+  </header>
   {% if daily %}
-  <section class="v5-card v5-stack">
-    <header class="v5-row"><h2>Dự báo theo ngày</h2><label>Chỉ số <select data-demand-metric><option value="orders">Số đơn</option><option value="portions">Số phần món</option><option value="revenue">Doanh thu hóa đơn</option></select></label></header>
-    {{ daily|json_script:"demand-daily-data" }}
-    <canvas data-demand-chart height="240" role="img" aria-label="Biểu đồ dự báo theo ngày"></canvas>
-    <p>Ngày {{ peak.date|date:"d/m" }} dự kiến đông nhất với {{ peak.orders|floatformat:1 }} đơn và {{ peak.portions|floatformat:1 }} phần. Các giá trị lẻ là mức trung bình dùng để lập kế hoạch.</p>
-    <details><summary>Số liệu từng ngày</summary><div class="table-scroll"><table><thead><tr><th>Ngày</th><th>Đơn</th><th>Phần</th><th>Doanh thu hóa đơn</th></tr></thead><tbody>{% for point in daily %}<tr><th scope="row">{{ point.date|date:"d/m/Y" }}</th><td>{{ point.orders|floatformat:1 }}</td><td>{{ point.portions|floatformat:1 }}</td><td>{{ point.revenue|money }}</td></tr>{% endfor %}</tbody></table></div></details>
+  <section class="bi-kpis" aria-label="Tổng quan dự báo">
+    <article class="bi-kpi"><span class="bi-icon" aria-hidden="true">đ</span><span>Doanh thu dự kiến</span><strong>{{ totals.whole_revenue|vi_integer }} đ</strong>
+      <small>{{ insight.average_revenue|vi_integer }} đ/ngày</small><button type="button" popovertarget="bi-kpi-1">Xem phân tích</button><div class="bi-popover" id="bi-kpi-1" popover><p>Bình quân {{ insight.average_revenue|vi_integer }} đ/ngày. Lịch sử bình quân {{ insight.historical_revenue|vi_integer }} đ/ngày.</p>{% include "admin/ai/_kpi_forecast_explanation.html" with breakdown=kpi_explanation.revenue unit="đ" %}</div></article>
+    <article class="bi-kpi"><span class="bi-icon" aria-hidden="true">▤</span><span>Số đơn dự kiến</span><strong>Khoảng {{ totals.whole_orders|vi_integer }} đơn</strong>
+      <small>Khoảng {{ insight.average_orders|vi_integer }} đơn/ngày</small><button type="button" popovertarget="bi-kpi-2">Xem phân tích</button><div class="bi-popover" id="bi-kpi-2" popover><p>Khoảng {{ insight.average_orders|vi_integer }} đơn/ngày, so với khoảng {{ operational.orders_per_day|vi_integer }} đơn/ngày trong lịch sử.</p>{% include "admin/ai/_kpi_forecast_explanation.html" with breakdown=kpi_explanation.order_count unit="đơn" %}</div></article>
+    <article class="bi-kpi"><span class="bi-icon" aria-hidden="true">◫</span><span>Phần món cần chuẩn bị</span><strong>{{ totals.plan|vi_integer }} phần</strong>
+      <small>Khoảng {{ plan_average|vi_integer }} phần/ngày</small><button type="button" popovertarget="bi-kpi-3">Xem phân tích</button><div class="bi-popover" id="bi-kpi-3" popover><p>Cộng kế hoạch từng món còn bán. Lịch sử bán khoảng {{ insight.historical_portions|vi_integer }} phần/ngày. Phần lẻ được phân bổ theo ngày để tổng các món khớp tổng cần chuẩn bị.</p>{% include "admin/ai/_kpi_forecast_explanation.html" with breakdown=kpi_explanation.portion_count unit="phần" %}</div></article>
+    <article class="bi-kpi"><span class="bi-icon" aria-hidden="true">◷</span><span>Ngày dự kiến nhiều đơn nhất</span><strong>{{ peak.date|date:"d/m/Y" }}</strong>
+      <small>{{ insight.weekday }} · {{ peak.whole_orders }} đơn</small><button type="button" popovertarget="bi-kpi-4">Xem phân tích</button><div class="bi-popover" id="bi-kpi-4" popover><p>{{ insight.weekday }} dự kiến khoảng {{ peak.whole_orders }} đơn. {{ insight.peer_days }} ngày cùng thứ trong lịch sử có bình quân {{ insight.historical_orders|floatformat:1 }} đơn, so với {{ insight.average_orders|floatformat:1 }} đơn/ngày trong kỳ dự báo.</p><p>Chênh lệch với bình quân kỳ: {{ insight.order_delta|floatformat:1 }} đơn.</p>{% if insight.tie_dates %}<p>Cùng mức dự báo:{% for day in insight.tie_dates %} {{ day|date:"d/m" }}{% if not forloop.last %},{% endif %}{% endfor %}.</p>{% endif %}</div></article>
   </section>
-  <section class="v5-card v5-stack">
-    <h2>Món cần ưu tiên chuẩn bị</h2>
-    <div class="v5-grid v5-three">{% for dish in top_dishes %}<article class="v5-tile"><span>{{ dish.name }}</span><strong>{{ dish.total|floatformat:1 }} phần</strong><p>Cao nhất {{ dish.peak|date:"d/m" }} · {{ dish.peak_quantity|floatformat:1 }} phần</p></article>{% empty %}<p>Chưa có món đang bán trong lịch sử dự báo.</p>{% endfor %}</div>
-    <p>Ưu tiên các món đang bán theo cột tổng phần, rồi kiểm tra lượng cần chuẩn bị theo ngày trong bảng dưới.</p>
-  </section>
-  <section class="v5-card v5-stack">
-    <h2>Số phần từng món trong {{ selected_days }} ngày</h2>
-    <div class="table-scroll demand-table" tabindex="0" aria-label="Bảng phần món theo ngày"><table><thead><tr><th scope="col">Món</th><th scope="col">Tổng phần</th>{% for point in daily %}<th scope="col">{{ point.date|date:"d/m" }}</th>{% endfor %}</tr></thead>
-    <tbody>{% for dish in dishes %}<tr><th scope="row">{{ dish.name }}{% if not dish.active %}<br><small>Ngừng bán · chỉ tham chiếu</small>{% endif %}</th><td><strong>{{ dish.total|floatformat:1 }}</strong></td>{% for quantity in dish.daily %}<td>{{ quantity|floatformat:1 }}</td>{% endfor %}</tr>{% empty %}<tr><td colspan="9">Chưa có dòng món đủ điều kiện.</td></tr>{% endfor %}</tbody></table></div>
-  </section>
+
+  <div class="bi-overview">
+    <section class="bi-card bi-chart">
+      <header class="bi-header"><h2>{{ chart.label }} theo ngày</h2>
+        <nav class="bi-switch" aria-label="Chỉ số biểu đồ">{% for link in metric_links %}<a href="{{ link.url }}"{% if link.active %} aria-current="true"{% endif %}>{{ link.label }}</a>{% endfor %}</nav>
+      </header>
+      {% include 'admin/ai/_planning_chart.html' with graph=chart %}
+      <div class="demand-legend"><span>Lịch sử</span><span>Dự báo</span></div>
+    </section>
+    <aside class="bi-card bi-insights">
+      <h2>Phân tích nhu cầu</h2>
+      <ul>
+        <li><strong><a href="{{ peak_analysis_url }}">Ngày nhiều đơn nhất · {{ peak.date|date:"d/m" }}</a></strong><span>Khoảng {{ peak.whole_orders }} đơn{% if insight.order_delta >= 0.1 %} · hơn trung bình {{ insight.order_delta|floatformat:1 }} đơn. Cân nhắc tăng người phục vụ{% endif %}.</span></li>
+        <li><strong>Doanh thu cao nhất · {{ insight.high_revenue.date|date:"d/m" }}</strong><span>{{ insight.high_revenue.whole_revenue|vi_integer }} đ. Thấp nhất ngày {{ insight.low_revenue.date|date:"d/m" }} ({{ insight.low_revenue.whole_revenue|vi_integer }} đ).</span></li>
+        {% if top_dishes %}<li><strong>Ưu tiên {{ top_dishes.0.name }}</strong><span>Chuẩn bị {{ top_dishes.0.plan_total }} phần trong kỳ{% if top_dishes.0.supplies %} · đối chiếu {% for item in top_dishes.0.supplies %}{{ item.ingredient.name }} ({{ item.amount|vi_quantity }} {{ item.ingredient.get_unit_display }}){% if not forloop.last %}, {% endif %}{% endfor %}{% endif %}.</span></li>{% endif %}
+        {% if growth.increase >= 1 %}<li><strong>Nhu cầu tăng · {{ growth.name }}</strong><span>Từ khoảng {{ growth.recent_average|vi_integer }} lên {{ growth.average|vi_integer }} phần/ngày.</span></li>{% endif %}
+      </ul>
+    </aside>
+  </div>
   {% else %}
-    <section class="v5-card v5-stack"><h2>Chưa đủ lịch sử cho kỳ dự báo</h2><p>Cần tối thiểu 14 ngày lịch sử và giao dịch trên ít nhất 3 ngày trong cửa sổ quan sát. Bạn có thể chọn nguồn mô phỏng hoặc kết hợp để nghiên cứu.</p></section>
+    <p>Chưa đủ lịch sử cho kỳ dự báo. Có {{ operational.orders }} hóa đơn hợp lệ trong {{ operational.observed_days }} ngày có bán. Cần ít nhất 14 ngày lịch sử và 3 ngày có bán để tính mức tham khảo theo thứ.</p>
   {% endif %}
-  <details class="v5-card"><summary>Phương pháp và sai số MAE, RMSE, MAPE</summary>
-    <p>Dự báo dùng trung bình theo thứ trong tuần từ tối đa 56 ngày đã kết thúc, tính cả ngày không có đơn. Doanh thu là giá trị hóa đơn, không phải dòng tiền thực thu.</p>
-    <p>Kiểm định doanh thu giữ riêng 7 ngày cuối. Linear Regression, Random Forest và XGBoost chỉ huấn luyện khi còn ít nhất 49 ngày huấn luyện, có giao dịch trên ít nhất 28 ngày.</p>
-    {% if metrics %}<div class="table-scroll"><table><thead><tr><th>Phương pháp</th><th>MAE</th><th>RMSE</th><th>MAPE</th><th>Ngày doanh thu dương</th></tr></thead><tbody>{% for metric in metrics %}<tr><th scope="row">{{ metric.name }}</th><td>{{ metric.mae|money }}</td><td>{{ metric.rmse|money }}</td><td>{% if metric.mape != None %}{{ metric.mape|floatformat:1 }}%{% else %}—{% endif %}</td><td>{{ metric.mape_samples }}/7</td></tr>{% endfor %}</tbody></table></div>{% else %}<p>Chưa đủ dữ liệu để kiểm định sai số.</p>{% endif %}
-  </details>
+  <section class="bi-card bi-panel" id="bi-panels">
+    <nav class="bi-tabs" aria-label="Thông tin dự báo">{% for link in tab_links %}<a href="{{ link.url }}#bi-panels"{% if link.active %} aria-current="page"{% endif %}>{{ link.label }}</a>{% endfor %}</nav>
+    {% if tab == 'daily' and daily %}
+    <div class="table-scroll"><table><thead><tr><th>Thứ</th><th>Ngày</th><th>Đơn dự kiến</th><th>Phần cần chuẩn bị</th><th>Doanh thu dự kiến</th></tr></thead><tbody>{% for point in daily %}<tr{% if point.date == peak.date %} class="bi-peak"{% endif %}><td>{{ point.weekday }}</td><th scope="row">{{ point.date|date:"d/m/Y" }}</th><td>{{ point.whole_orders|vi_integer }}</td><td>{{ point.plan|vi_integer }}</td><td>{{ point.whole_revenue|money }}</td></tr>{% endfor %}</tbody></table></div>
+    {% elif tab == 'dishes' %}
+    <form class="demand-period" method="get"><input type="hidden" name="tab" value="dishes"><input type="hidden" name="days" value="{{ selected_days }}"><input type="hidden" name="metric" value="{{ metric }}">{% if source == 'real' %}<input type="hidden" name="scope" value="operational">{% endif %}
+      <label>Tìm món <input type="search" name="q" value="{{ request.GET.q }}"></label>
+      <label>Danh mục <select name="category"><option value="">Tất cả</option>{% for key, label in categories %}<option value="{{ key }}"{% if key == category %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+      <label>Sắp xếp <select name="sort"><option value="total">Tổng phần cao nhất</option><option value="peak"{% if sort == 'peak' %} selected{% endif %}>Cao điểm nhiều phần nhất</option><option value="name"{% if sort == 'name' %} selected{% endif %}>Tên món</option></select></label>
+      <button class="view-button">Áp dụng</button>
+    </form>
+    <div class="table-scroll demand-table" tabindex="0" aria-label="Kế hoạch chuẩn bị món"><table><thead><tr><th>Món</th><th>Danh mục</th><th>Tổng phần dự kiến</th><th>Chuẩn bị trong kỳ</th><th>Chuẩn bị/ngày</th><th>Ngày cao điểm</th><th>Chuẩn bị cao điểm</th><th>Chi tiết</th></tr></thead>
+      <tbody>{% for dish in dish_page %}<tr><th scope="row"><img src="{{ dish.image }}" alt="" loading="lazy" width="44" height="44"> {{ dish.name }}</th><td>{{ dish.category }}</td><td>{{ dish.total|vi_integer }}</td><td>{{ dish.plan_total|vi_integer }}</td><td>{{ dish.plan_average|vi_integer }}</td><td>{{ dish.peak|date:"d/m" }}</td><td>{{ dish.peak_plan|vi_integer }}</td><td><a href="?{{ detail_query }}&amp;dish={{ dish.pk }}" aria-label="Xem chi tiết {{ dish.name }}">Xem chi tiết</a></td></tr>{% empty %}<tr><td colspan="8">Không có món phù hợp với bộ lọc.</td></tr>{% endfor %}</tbody>
+    </table></div>
+    {% if dish_page.has_other_pages %}<nav class="v5-row" aria-label="Trang kế hoạch món">{% if dish_page.has_previous %}<a href="?{{ filter_query }}&amp;page={{ dish_page.previous_page_number }}#dish-plan">Trang trước</a>{% endif %}<span>Trang {{ dish_page.number }} / {{ dish_page.paginator.num_pages }}</span>{% if dish_page.has_next %}<a href="?{{ filter_query }}&amp;page={{ dish_page.next_page_number }}#dish-plan">Trang sau</a>{% endif %}</nav>{% endif %}
+    {% if launch_estimates %}<details><summary>Ước tính trình diễn cho món mới</summary>
+      <p>Tham khảo món cùng danh mục, gần mức giá và có thành phần chính chung. Các phần này được tính riêng trong kế hoạch kho.</p>
+      <div class="table-scroll"><table><thead><tr><th>Món mới</th><th>Phần tham khảo trong kỳ</th><th>Món đối chiếu</th></tr></thead><tbody>
+      {% for item in launch_estimates %}<tr><th scope="row">{{ item.name }}</th><td>{% if item.curve %}{{ item.portions|vi_integer }}{% else %}Chưa đủ món tương đồng{% endif %}</td><td>{{ item.peers|join:", " }}</td></tr>{% endfor %}
+      </tbody></table></div>
+    </details>{% endif %}
+    {% elif tab == 'priority' %}
+    <ul class="demand-top">{% for dish in top_dishes %}
+      <li><img src="{{ dish.image }}" alt="" loading="lazy" width="56" height="48"><div><strong>{{ dish.name }}</strong><small>Cao nhất ngày {{ dish.peak|date:"d/m" }}</small></div><b>{{ dish.plan_total|vi_integer }} phần</b></li>
+    {% empty %}<li>Chưa có dự báo cho món đang bán.</li>{% endfor %}</ul>
+    {% endif %}
+  </section>
+  {% if selected_dish %}
+  <dialog open id="dish-detail" class="bi-drawer" aria-labelledby="bi-drawer-heading" data-forecast-drawer><a class="bi-close" href="?{{ detail_query }}#bi-panels">Đóng</a>
+    <header class="v5-row"><img class="planning-dish-photo" src="{{ selected_dish.image }}" alt="" width="96" height="72"><h2 id="bi-drawer-heading">{{ selected_dish.name }}</h2></header>
+    {% if analysis %}{% include "admin/ai/_day_forecast_analysis.html" %}{% endif %}
+    <p>Đã bán {{ selected_dish.history_total|vi_integer }} phần trong {{ operational.history_days }} ngày quan sát. Các ngày cùng thứ với ngày cao điểm {{ selected_dish.peak|date:"d/m" }} từng bán {{ selected_dish.historical_peak_day|vi_integer }} phần trong {{ selected_dish.historical_peer_days }} ngày.</p>
+    <p>Kỳ này dự kiến bán khoảng {{ selected_dish.total|vi_integer }} phần. Kế hoạch phân bổ {{ selected_dish.plan_total|vi_integer }} phần, gồm {{ selected_dish.peak_plan|vi_integer }} phần ngày cao điểm.</p>
+    <div class="demand-legend"><span>Lịch sử bán</span><span>Phần cần chuẩn bị</span></div>
+    {% include 'admin/ai/_planning_chart.html' with graph=dish_chart future_label='Cần chuẩn bị' %}
+    <div class="table-scroll"><table><thead><tr><th>Ngày</th><th>Phần dự kiến</th><th>Phần chuẩn bị</th></tr></thead><tbody>{% for row in selected_dish.timeline %}<tr><th scope="row">{{ row.date|date:"d/m" }}</th><td>{{ row.expected }}</td><td>{{ row.plan }}</td></tr>{% endfor %}</tbody></table></div>
+    <h3>Nguyên liệu cho số phần đã phân bổ</h3>
+    <ul>{% for item in selected_dish.ingredients %}<li>{{ item.line.ingredient.name }} · {{ item.amount|vi_quantity }} {{ item.line.ingredient.get_unit_display }} ({{ item.line.quantity_required|vi_quantity }}/phần)</li>{% empty %}<li>Món này chưa có công thức nguyên liệu.</li>{% endfor %}</ul>
+    <a href="{% url 'admin_recipes' %}?menu={{ selected_dish.pk }}">Xem công thức của món</a>
+  </dialog>
+  {% elif analysis %}
+  <dialog open class="bi-drawer" aria-label="Phân tích ngày dự báo" data-forecast-drawer>
+    <a class="bi-close" href="?{{ detail_query }}">Đóng</a>
+    {% include 'admin/ai/_day_forecast_analysis.html' %}
+  </dialog>
+  {% endif %}
 </section>
 {% endblock %}

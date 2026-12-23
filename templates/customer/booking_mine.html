@@ -1,0 +1,71 @@
+{% load money static %}
+<link rel="stylesheet" href="{% static 'ui/booking-mine.css' %}">
+<script defer src="{% static 'ui/booking-mine.js' %}"></script>
+<section class="booking-mine" id="booking-list">
+  <h1>Đặt bàn của tôi</h1>
+  <nav aria-label="Trạng thái đặt bàn" class="booking-mine-tabs">
+    {% for code,label in booking_tabs %}<a href="?view=mine&amp;tab={{ code }}#booking-list"{% if booking_tab == code %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+  </nav>
+  <div class="booking-mine-list">
+    {% for row in workspace_rows %}{% with booking=row.booking deposit=row.booking.deposit %}
+    <article class="booking-mine-card" aria-labelledby="booking-mine-title-{{ booking.pk }}">
+      <header>
+        <h2 id="booking-mine-title-{{ booking.pk }}">Đặt bàn #{{ booking.pk }}</h2>
+        <span class="booking-mine-state" data-state="{{ booking.customer_state }}">{% if booking.customer_state == 'serving' %}Đang phục vụ{% elif booking.customer_state == 'completed' %}Đã hoàn thành{% else %}{{ booking.get_status_display }}{% endif %}</span>
+      </header>
+      <dl class="booking-mine-facts">
+        <div><dt>Khách hàng</dt><dd>{{ booking.name }}</dd></div>
+        <div><dt>Vị trí</dt><dd>{% if booking.table %}{{ booking.table_codes }} · {{ booking.table.area.name }}{% else %}Chưa gán bàn{% endif %}</dd></div>
+        <div><dt>Ngày đặt bàn</dt><dd>{{ booking.date|date:"d/m/Y" }}</dd></div>
+        <div><dt>Khung giờ</dt><dd>{% if booking.start_time and booking.end_time %}{{ booking.start_time|date:"H:i" }} – {{ booking.end_time|date:"H:i" }}{% if booking.start_time|date:"Y-m-d" != booking.end_time|date:"Y-m-d" %} ({{ booking.end_time|date:"d/m/Y" }}){% endif %}{% else %}{{ booking.time|time:"H:i" }}{% endif %}</dd></div>
+        <div><dt>Số lượng khách</dt><dd>{{ booking.guests }} khách</dd></div>
+        <div><dt>Tiền cọc</dt><dd>{% if deposit %}{{ deposit.amount|money }}<small>{% if deposit.reconciliation_required %}Đang đối soát{% elif deposit.status == 'SUCCEEDED' %}Đã thanh toán tiền cọc{% else %}{{ deposit.get_status_display }}{% endif %}</small>{% else %}Không có tiền cọc{% endif %}</dd></div>
+      </dl>
+      <div class="booking-mine-actions">
+        <button type="button" class="booking-mine-primary" data-booking-dialog="booking-detail-{{ booking.pk }}">Xem chi tiết</button>
+        {% if row.qr_order %}<a class="booking-mine-secondary" href="{% url 'table_qr_order' row.qr_order.pk %}">Xem đơn hàng</a>
+        {% else %}<button type="button" class="booking-mine-secondary" data-booking-dialog="booking-rebook-{{ booking.pk }}">Đặt lại bàn</button>{% endif %}
+        {% if row.can_cancel %}<button type="button" class="booking-mine-danger" data-booking-dialog="booking-cancel-{{ booking.pk }}">Hủy đặt bàn</button>{% endif %}
+        {% if row.payment.deposit_can_pay %}<a class="booking-mine-secondary" href="{% url 'booking_deposit' booking.pk %}">Thanh toán tiền cọc</a>{% endif %}
+        {% if row.payment.state == 'payable' %}<a class="booking-mine-secondary" href="{% url 'customer_invoice_detail' row.payment.invoice.pk %}">Thanh toán hóa đơn</a>{% endif %}
+      </div>
+      <dialog class="booking-mine-dialog" id="booking-detail-{{ booking.pk }}" aria-labelledby="booking-detail-title-{{ booking.pk }}">
+        <h3 id="booking-detail-title-{{ booking.pk }}">Chi tiết đặt bàn #{{ booking.pk }}</h3>
+        {% if booking.note %}<p>{{ booking.note }}</p>{% endif %}
+        {% include 'shared/booking_customer_extras.html' %}
+        {% if row.payment.state != 'unavailable' or row.payment.invoice %}{% include 'customer/booking_payment.html' with payment=row.payment %}{% endif %}
+        <form method="dialog"><button class="booking-mine-secondary">Đóng</button></form>
+      </dialog>
+      {% if not row.qr_order %}
+      <dialog class="booking-mine-dialog" id="booking-rebook-{{ booking.pk }}" aria-labelledby="booking-rebook-title-{{ booking.pk }}">
+        <h3 id="booking-rebook-title-{{ booking.pk }}">Đặt lại bàn từ #{{ booking.pk }}</h3>
+        <p>Hệ thống chuẩn bị bản nháp để bạn chọn ngày, giờ và bàn mới. Tiền cọc cũ không chuyển sang lần đặt mới.</p>
+        <form method="dialog" id="booking-rebook-close-{{ booking.pk }}"></form>
+        <form method="post" action="{% url 'customer_booking_rebook' booking.pk %}">{% csrf_token %}
+          {% if booking.preorder_items.all %}<label class="booking-mine-check"><input type="checkbox" name="copy_food" value="1"> Dùng lại món đặt trước còn phục vụ, thay giỏ món hiện tại.</label>{% endif %}
+          <div class="booking-mine-actions"><button class="booking-mine-secondary" form="booking-rebook-close-{{ booking.pk }}">Quay lại</button><button class="booking-mine-primary" type="submit">Tiếp tục đặt lại</button></div>
+        </form>
+      </dialog>
+      {% endif %}
+      {% if row.can_cancel %}
+      <dialog class="booking-mine-dialog" id="booking-cancel-{{ booking.pk }}" aria-labelledby="booking-cancel-title-{{ booking.pk }}">
+        <h3 id="booking-cancel-title-{{ booking.pk }}">Hủy đặt bàn #{{ booking.pk }}?</h3>
+        {% if deposit.status == 'SUCCEEDED' and not deposit.reconciliation_required %}<p>Nhà hàng không hoàn lại khoản cọc {{ deposit.amount|money }} đã thanh toán khi bạn hủy.</p>
+        {% elif deposit.reconciliation_required %}<p>Khoản cọc đang được đối soát. Hãy liên hệ nhà hàng để kiểm tra giao dịch.</p>
+        {% else %}<p>Khung giờ đã giữ sẽ được giải phóng. Nếu bạn vừa thanh toán mà hệ thống chưa xác nhận, hãy liên hệ nhà hàng để đối soát.</p>{% endif %}
+        <form method="dialog" id="booking-cancel-close-{{ booking.pk }}"></form>
+        <form method="post" action="{% url 'customer_booking_cancel' booking.pk %}">{% csrf_token %}
+          {% if deposit.status == 'SUCCEEDED' %}<label class="booking-mine-check"><input type="checkbox" name="accept_forfeit" value="1" required>{% if deposit.reconciliation_required %} Tôi đã đọc thông tin đối soát và đồng ý hủy.{% else %} Tôi đồng ý hủy và không nhận lại tiền cọc.{% endif %}</label>{% endif %}
+          <div class="booking-mine-actions"><button class="booking-mine-secondary" form="booking-cancel-close-{{ booking.pk }}">Giữ đặt bàn</button><button class="booking-mine-danger" type="submit">Xác nhận hủy</button></div>
+        </form>
+      </dialog>
+      {% endif %}
+    </article>
+    {% endwith %}{% empty %}<p class="booking-mine-empty">Chưa có đặt bàn trong nhóm này.</p>{% endfor %}
+  </div>
+  {% if booking_pagination.has_other_pages %}<nav class="booking-mine-tabs booking-mine-pagination" aria-label="Phân trang đặt bàn">
+    {% if booking_pagination.has_previous %}<a href="{% querystring page=booking_pagination.previous_page_number %}#booking-list">Trang trước</a>{% endif %}
+    <span>Trang {{ booking_pagination.number }}/{{ booking_pagination.paginator.num_pages }}</span>
+    {% if booking_pagination.has_next %}<a href="{% querystring page=booking_pagination.next_page_number %}#booking-list">Trang sau</a>{% endif %}
+  </nav>{% endif %}
+</section>
