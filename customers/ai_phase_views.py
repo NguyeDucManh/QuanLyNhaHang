@@ -19,7 +19,7 @@ def planning_source(request):
     from .report_service import management_report_source
 
     configured = management_report_source(request)
-    return ('real' if request.GET.get('scope') == 'operational' else configured), configured != 'real'
+    return configured, False
 
 
 def metadata(kind):

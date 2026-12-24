@@ -95,7 +95,7 @@
     socket.onmessage = event => {
       try {
         const message = JSON.parse(event.data);
-        if (['order.updated','orders.updated','kitchen.queue_changed','invoice.updated','payment.updated','control.updated'].includes(message.type)) refresh();
+        if (['order.updated','orders.updated','kitchen.queue_changed','table.updated','invoice.updated','payment.updated','control.updated'].includes(message.type)) refresh();
       } catch { /* Ignore malformed notifications. HTTP remains the source of truth. */ }
     };
     socket.onclose = event => {

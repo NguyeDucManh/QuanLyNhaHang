@@ -26,6 +26,25 @@ class DepositTests(BusinessData,TestCase):
         future=timezone.localtime()+timedelta(days=2)
         values=dict(user=self.customer,name='Guest',phone='0912345678',date=future.date(),time=future.time().replace(tzinfo=None,microsecond=0),guests=4,food_cart={str(self.menu.pk):1},online=True)
         values.update(kwargs);return create_booking(**values)
+
+    def test_management_booking_payment_summary_follows_verified_webhook(self):
+        b = self.booking()
+        self.client.force_login(self.admin)
+        url = reverse('admin_bookings')
+        params = {'tab': 'upcoming', 'table': b.table_id, 'deposit_status': 'PENDING'}
+        page = self.client.get(url, params)
+        self.assertContains(page, 'Cọc yêu cầu')
+        self.assertEqual(page.context['workspace_rows'][0]['financials']['received'], 0)
+        event = self.event(b)
+        self.assertEqual(self.webhook(event).status_code, 200)
+        page = self.client.get(url, {**params, 'deposit_status': 'SUCCEEDED'})
+        self.assertEqual(page.context['workspace_rows'][0]['financials']['received'], b.deposit.amount)
+        partial = self.client.get(url, {'tab': 'upcoming'}, HTTP_X_REALTIME_PARTIAL='1')
+        self.assertContains(partial, 'Đã thanh toán')
+        self.assertNotContains(partial, '<html')
+        detail = self.client.get(reverse('admin_booking_detail', args=[b.pk]))
+        self.assertContains(detail, 'Lịch sử giao dịch')
+        self.assertContains(detail, 'Đã xác minh thanh toán')
     def attempt(self,b):
         return StripeCheckoutAttempt.objects.create(deposit=b.deposit,session_id='cs_test_'+uuid.uuid4().hex,status='OPEN',stripe_expires_at=b.deposit.expires_at,checkout_url='https://checkout.stripe.com/c/pay/cs_test_fixture')
     def event(self,b,attempt=None,kind='checkout.session.completed',**updates):

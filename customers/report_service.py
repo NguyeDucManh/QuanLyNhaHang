@@ -21,7 +21,7 @@ def report_data(user, *, start=None, end=None):
     paid_invoices = invoice_queryset
     settled = settled.filter(invoice__in=paid_invoices)
     real_invoices = paid_invoices.exclude(order__note__startswith=Order.DEMO_TRANSACTION_PREFIX)
-    linked_items = OrderItem.objects.filter(order__invoice__in=eligible_invoices(require_customer=False, source="real").filter(pk__in=paid_invoices.values("pk"))).exclude(kitchen_status='CANCELLED')
+    linked_items = OrderItem.objects.filter(order__invoice__in=paid_invoices).exclude(kitchen_status='CANCELLED')
     if has_capability(user,'customers.view_order'):
         sections.append(('Đơn / Khách / Đặt bàn', [('Order',order_queryset.count()),('Customer có Order',order_queryset.exclude(customer=None).values('customer').distinct().count()),('Booking',booking_queryset.count()),*[(f'Order {x["status"]}',x['n']) for x in order_queryset.values('status').annotate(n=Count('id')).order_by('status')],*[(f'Booking {x["date"]}',x['n']) for x in booking_queryset.values('date').annotate(n=Count('id')).order_by('-date')[:31]]]))
         best=linked_items.values('menu_item__name').annotate(n=Sum('quantity')).order_by('-n')[:10]
@@ -133,14 +133,7 @@ def display_report(sections):
 
 
 def management_report_source(request):
-    from urllib.parse import urlsplit
-    from django.conf import settings
     from .settled_sales import sales_source
-
-    if settings.TUNNEL_HOST:
-        host = urlsplit('//' + request.get_host()).hostname
-        local = host in ('localhost', '127.0.0.1', '::1')
-        return 'combined' if local and settings.LOCAL_DEMO_PRIVATE_REPORTS else 'real'
     return sales_source()
 
 

@@ -42,7 +42,7 @@ class SharedSalesTests(BusinessData, TestCase):
         cancelled = self.settle()
         Order.objects.filter(pk=cancelled.order_id).update(status='CANCELLED')
         with override_settings(LOCAL_DEMO_SALES=False):
-            self.assertQuerySetEqual(eligible_invoices(), [actual])
+            self.assertQuerySetEqual(eligible_invoices(), [actual, demo], ordered=False)
         with override_settings(LOCAL_DEMO_SALES=True):
             self.assertQuerySetEqual(eligible_invoices(), [actual, demo], ordered=False)
             self.assertQuerySetEqual(eligible_invoices(source='real'), [actual])
@@ -54,8 +54,9 @@ class SharedSalesTests(BusinessData, TestCase):
 
         invoice = self.settle(demo=True)
         with override_settings(LOCAL_DEMO_SALES=False):
-            self.assertIsNone(earn_invoice(invoice.pk))
-            self.assertEqual(status(self.customer.pk)['orders'], 0)
+            first = earn_invoice(invoice.pk)
+            self.assertIsNotNone(first)
+            self.assertEqual(status(self.customer.pk)['orders'], 1)
         with override_settings(LOCAL_DEMO_SALES=True):
             first = earn_invoice(invoice.pk)
             self.assertEqual(earn_invoice(invoice.pk).pk, first.pk)

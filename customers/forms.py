@@ -26,6 +26,30 @@ class AccountContactForm(forms.Form):
             self.legacy_parts = (data.get('first_name', '').strip(), data.get('last_name', '').strip())
             data['full_name'] = ' '.join(part for part in self.legacy_parts if part)
         super().__init__(data, initial={'full_name': user.get_full_name(), 'email': user.email})
+        from .rbac import get_assigned_role
+        from .account_identity import phone_for
+        if get_assigned_role(user) == 'CUSTOMER':
+            self.fields['phone'] = forms.CharField(label='Số điện thoại', required=False, max_length=30,
+                                                  widget=forms.TextInput(attrs={'autocomplete': 'tel', 'inputmode': 'tel'}))
+            self.initial['phone'] = phone_for(user)
+            if self.is_bound and 'phone' not in self.data:
+                self.data = self.data.copy()
+                self.data['phone'] = self.initial['phone']
+
+    def clean(self):
+        data = super().clean()
+        from .account_identity import normalize_phone, validate_identifiers
+        try:
+            phone = normalize_phone(data.get('phone'))
+            if 'email' in data:
+                validate_identifiers(self.user.username, data['email'].strip().lower(), phone, exclude=self.user.pk)
+        except forms.ValidationError as error:
+            if hasattr(error, 'error_dict'):
+                for field, errors in error.message_dict.items():
+                    self.add_error(field if field in self.fields else None, errors)
+            else:
+                self.add_error('phone' if 'phone' in self.fields else None, error)
+        return data
 
     def clean_full_name(self):
         name = ' '.join(self.cleaned_data['full_name'].split())
@@ -47,14 +71,23 @@ class AccountContactForm(forms.Form):
         return name
 
     def save(self):
-        self.user.first_name, self.user.last_name = self.name_parts
-        self.user.email = self.cleaned_data['email']
-        self.user.save(update_fields=['first_name', 'last_name', 'email'])
+        from .account_service import save_personal_contact
+        return save_personal_contact(self.user, first_name=self.name_parts[0], last_name=self.name_parts[1],
+                                     email=self.cleaned_data['email'], phone=self.cleaned_data.get('phone'))
 
 
 class CustomerRegistrationForm(UserCreationForm):
     first_name = forms.CharField(label="Họ và tên", max_length=100)
     email = forms.EmailField(label="Email")
+
+    def clean_email(self):
+        email = self.cleaned_data['email'].strip().lower()
+        from .account_identity import validate_identifiers
+        try:
+            validate_identifiers(self.cleaned_data.get('username', ''), email, None)
+        except forms.ValidationError as error:
+            raise forms.ValidationError('Tên đăng nhập hoặc email đã được sử dụng.') from error
+        return email
 
     class Meta(UserCreationForm.Meta):
         model = User

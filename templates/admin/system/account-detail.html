@@ -1,0 +1,8 @@
+{% extends 'index.html' %}{% load static %}
+{% block admin_title %}Chi tiết tài khoản{% endblock %}
+{% block admin_content %}
+<link rel="stylesheet" href="{% static 'admin/css/accounts.css' %}">
+<section class="account-manager"><header class="module-heading"><h1>Chi tiết tài khoản</h1><a class="account-button secondary" href="{% url 'admin_accounts' %}">Danh sách tài khoản</a></header>
+{% include 'admin/restaurant/_messages.html' %}
+<dl class="account-form-fields account-facts"><div><dt>Họ và tên</dt><dd>{{ account_name }}</dd></div><div><dt>Tên đăng nhập</dt><dd>{{ target.username }}</dd></div><div><dt>Email</dt><dd>{{ target.email|default:'Chưa cung cấp' }}</dd></div><div><dt>Số điện thoại</dt><dd>{{ phone|default:'Chưa cung cấp' }}</dd></div><div><dt>Vai trò</dt><dd>{{ role_label }}</dd></div><div><dt>Trạng thái</dt><dd>{% if account_state == 'pending' %}Chưa kích hoạt{% elif target.is_active %}Đang hoạt động{% else %}Ngừng hoạt động{% endif %}</dd></div><div><dt>Ngày tạo</dt><dd>{{ target.date_joined|date:'d/m/Y H:i' }}</dd></div>{% if target.employee %}<div><dt>Mã nhân viên liên kết</dt><dd>{{ target.employee.employee_code }}</dd></div>{% endif %}</dl>
+<div class="account-actions"><a class="account-button edit" href="{% url 'admin_account_edit' target.pk %}">Chỉnh sửa</a>{% if account_state == 'pending' %}<a class="account-button" href="{% url 'admin_account_activate' target.pk %}">Kích hoạt tài khoản</a>{% else %}<a class="account-button secondary" href="{% url 'admin_account_password' target.pk %}">Đặt lại mật khẩu</a>{% endif %}</div></section>{% endblock %}

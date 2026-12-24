@@ -3,7 +3,12 @@
 .booking-when .form-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr)); }
 .booking-floor { margin-block: 1.5rem; padding: clamp(.8rem, 2vw, 1.35rem); background: #f9f6ea; border: 1px solid #e6dbc0; border-radius: 1rem; }
 .booking-customer-workspace .booking-workspace--floor { grid-template-columns: minmax(0, 1fr); }
-.booking-details-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 1.25rem; align-items: start; }
+.booking-workspace--floor > .booking-details-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 1rem; align-items: start; }
+.booking-details-grid > :is(.booking-food, .booking-history) { position: static; width: 100%; max-width: none; min-width: 0; margin: 0; }
+.booking-details-grid .booking-summary { margin: 0; padding: 1.25rem; overflow-wrap: anywhere; }
+.booking-details-grid .booking-flow-actions { gap: .65rem; margin-block: 1rem 0; }
+.booking-details-grid .booking-flow-actions > .button { min-width: 0; white-space: normal; }
+.customer-shell:has(.booking-workspace--floor) .chat-launcher { position: static; width: fit-content; max-width: calc(100% - 2rem); margin: 1rem 1rem 1rem auto; }
 .booking-details-grid .booking-food { min-width: 0; margin-top: 0; padding: clamp(.8rem, 2vw, 1.35rem); }
 .floor-legend { display: flex; flex-wrap: wrap; gap: .45rem; list-style: none; padding: 0; margin-block: .65rem; }
 .floor-legend li { border-radius: 999px; padding: .3rem .65rem; font-size: .85rem; font-weight: 650; }
@@ -22,7 +27,7 @@
 .floor-qr-header h2 { margin: 0; overflow-wrap: anywhere; }
 .floor-qr-dialog img:not([hidden]) { display: block; max-width: 100%; height: auto; margin: .75rem auto; }
 .floor-qr-dialog [data-qr-status]:empty { display: none; }
-@media (max-width: 700px) { .booking-details-grid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 700px) { .booking-workspace--floor > .booking-details-grid { grid-template-columns: minmax(0, 1fr); } }
 .floor-table svg { stroke: currentColor; fill: none; stroke-width: 2.6; stroke-linecap: round; }
 .floor-table:disabled { cursor: default; opacity: 1; }
 .floor-table[data-state="available"][aria-pressed="true"] { background: #164e40; color: #fff; border-color: #164e40; outline: 2px solid #1d5c46; outline-offset: 2px; }

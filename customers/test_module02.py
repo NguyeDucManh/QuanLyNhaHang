@@ -15,7 +15,8 @@ from django.urls import reverse
 from .models import Area, RestaurantTable, Booking, MenuItem, Category
 from .forms import AreaForm, RestaurantTableForm
 from .rbac import assign_role
-from .booking_service import create_booking, booking_window, overlaps, transition_booking, save_table, NO_TABLE_MESSAGE
+from .booking_service import (create_booking, booking_window, overlaps, transition_booking,
+                              save_table, retire_table, delete_table, restore_table, NO_TABLE_MESSAGE)
 
 
 class BookingFixtures:
@@ -60,6 +61,51 @@ class AreaTableTests(BookingFixtures, TestCase):
             self.assertFalse(form.is_valid())
         with self.assertRaises(ValidationError):
             Area(name='  ').full_clean()
+
+    def test_retirement_blocks_confirmed_booking_on_each_group_table(self):
+        booking = self.reserve(guests=5, selected_tables=[self.small, self.medium])
+        for table in (self.small, self.medium):
+            with self.assertRaisesMessage(ValidationError, f'#{booking.pk}'):
+                delete_table(table.pk)
+            form = RestaurantTableForm({'area': self.area.pk, 'code': table.code,
+                                       'capacity': table.capacity, 'status': 'AVAILABLE'}, instance=table)
+            self.assertTrue(form.is_valid(), form.errors)
+            with self.assertRaisesMessage(ValidationError, f'#{booking.pk}'):
+                save_table(form)
+
+    def test_retirement_blocks_occupied_and_unpaid_tables_but_keeps_paid_history(self):
+        from .models import Order, Invoice, Payment
+        from .settled_sales import recognized_revenue
+        RestaurantTable.objects.filter(pk=self.small.pk).update(status='OCCUPIED')
+        serving = Order.objects.create(table=self.small, created_by=self.customer,
+                                       order_type=Order.Type.DINE_IN, status='CONFIRMED')
+        with self.assertRaisesMessage(ValidationError, f'#{serving.pk}'):
+            retire_table(self.small.pk)
+        order = Order.objects.create(table=self.medium, created_by=self.customer,
+                                     order_type=Order.Type.DINE_IN, status='COMPLETED',
+                                     subtotal=500000, total_amount=500000)
+        with self.assertRaisesMessage(ValidationError, f'#{order.pk}'):
+            retire_table(self.medium.pk)
+        invoice = Invoice.objects.create(order=order, invoice_number='RETIRE-TEST', status='PAID',
+                                         subtotal=500000, discount_amount=0, total_amount=500000,
+                                         paid_at=timezone.now())
+        Payment.objects.create(invoice=invoice, amount=500000, payment_method='CASH',
+                               status='SUCCEEDED', created_by=self.customer,
+                               confirmed_by=self.customer, paid_at=invoice.paid_at)
+        self.assertEqual(recognized_revenue(), 500000)
+        self.assertFalse(delete_table(self.medium.pk))
+        RestaurantTable.objects.filter(pk=self.large.pk).update(status='OCCUPIED')
+        self.assertTrue(delete_table(self.large.pk))
+        self.medium.refresh_from_db()
+        self.assertFalse(self.medium.is_active)
+        self.assertEqual(recognized_revenue(), 500000)
+        self.assertEqual(Order.objects.get(pk=order.pk).table_id, self.medium.pk)
+        from .table_qr import usable_tables
+        self.assertFalse(usable_tables().filter(pk__in=[self.medium.pk, self.large.pk]).exists())
+        self.assertEqual(self.client.get(reverse('table_qr_scan', args=[self.medium.qr_token])).status_code, 404)
+        self.assertEqual(self.client.get(reverse('table_qr_scan', args=[self.large.qr_token])).status_code, 404)
+        restore_table(self.medium.pk)
+        self.assertTrue(usable_tables().filter(pk=self.medium.pk, qr_token=self.medium.qr_token).exists())
 
     def test_table_capacity_and_unique_code_and_status(self):
         for capacity in (0,-1):

@@ -1,0 +1,9 @@
+{% load money %}
+<dl class="booking-financial-facts">
+  <dt>Món đặt trước</dt><dd>{{ booking.food_subtotal|money }}</dd>
+  <dt>Cọc yêu cầu</dt><dd>{{ financials.required|money }}</dd>
+  <dt>Cọc đã thanh toán</dt><dd>{{ financials.received|money }}</dd>
+  <dt>Thanh toán cọc</dt><dd>{{ financials.label }}</dd>
+  <dt>Đã khấu trừ</dt><dd>{{ financials.applied|money }}</dd>
+  <dt>Hóa đơn</dt><dd>{% if financials.invoice %}{{ financials.invoice.invoice_number }} · {{ financials.invoice.get_status_display }}{% else %}Chưa lập{% endif %}</dd>
+</dl>

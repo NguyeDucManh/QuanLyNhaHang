@@ -108,7 +108,7 @@ def recommend(user=None,*,n=4,**kwargs):
     return {'mode':'hybrid' if alpha else 'content','recommendations':[{'item':items[i],'score':float(scores[i]),'reason':'Phù hợp với các món bạn từng lựa chọn.' if alpha else 'Phù hợp với nhóm món bạn đã chọn.'} for i in rank(items,scores,history,max(1,min(n,20)))]}
 
 def operational_interactions(source=None):
-    """Use settled, non-simulated purchases; keep partially refunded orders."""
+    """Use eligible settled history; keep partially refunded orders."""
     from django.db.models import F
     from customers.settled_sales import eligible_invoices
     from customers.models import Order, OrderItem

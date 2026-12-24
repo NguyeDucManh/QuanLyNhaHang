@@ -65,6 +65,31 @@ class ManagerBookingForm(BookingForm):
         self.fields['customer'].queryset=get_user_model().objects.filter(is_active=True,groups__name='CUSTOMER').distinct().order_by('username')
         self.fields['customer'].empty_label='Khách đến trực tiếp'
 
+
+def booking_financials(booking):
+    from decimal import Decimal
+
+    deposit = getattr(booking, 'deposit', None)
+    order = getattr(booking, 'service_order', None)
+    invoice = getattr(order, 'invoice', None) if order else None
+    received = deposit.amount if deposit and deposit.status == 'SUCCEEDED' else Decimal(0)
+    verified = received if deposit and not deposit.reconciliation_required else Decimal(0)
+    applied = invoice.deposit_applied_amount if invoice else Decimal(0)
+    label = deposit.get_status_display() if deposit else 'Không yêu cầu cọc'
+    if deposit and deposit.reconciliation_required:
+        label = 'Đã nhận giao dịch · Cần đối soát'
+    elif applied:
+        label = 'Đã khấu trừ'
+    elif deposit and deposit.status == 'PENDING' and deposit.expires_at <= timezone.now():
+        label = 'Hết hạn giữ chỗ'
+    elif deposit and deposit.status == 'PENDING' and any(
+        attempt.status in ('CREATING', 'OPEN') for attempt in deposit.attempts.all()
+    ):
+        label = 'Đang xử lý'
+    return {'required': deposit.amount if deposit else Decimal(0), 'received': received,
+            'label': label, 'applied': applied, 'invoice': invoice, 'order': order,
+            'balance': invoice.balance_due if invoice else max(Decimal(0), (order.total_amount if order else booking.food_subtotal) - verified)}
+
 def booking_panel(request,queryset,*,customer=False):
     tab=request.GET.get('tab','today' if not customer else 'upcoming')
     valid={'today','upcoming','history','cancelled','completed'}
@@ -72,7 +97,7 @@ def booking_panel(request,queryset,*,customer=False):
         valid.add('serving')
     if tab not in valid:tab='today' if not customer else 'upcoming'
     today=timezone.localdate()
-    queryset=queryset.select_related('user','table__area','service_order__invoice','deposit').prefetch_related('additional_tables', 'preorder_items', 'service_order__invoice__payments')
+    queryset=queryset.select_related('user','table__area','service_order__invoice','deposit').prefetch_related('deposit__attempts', 'additional_tables', 'preorder_items', 'service_order__invoice__payments')
     if customer:
         from django.db.models import Case, CharField, Value, When
         from .order_service import ACTIVE_ORDER_STATUSES
@@ -99,6 +124,15 @@ def booking_panel(request,queryset,*,customer=False):
     status=request.GET.get('status','');query=request.GET.get('q','').strip()[:100]
     if status in Booking.Status.values:queryset=queryset.filter(status=status)
     if query:queryset=queryset.filter(Q(name__icontains=query)|Q(phone__icontains=query))
+    table_id = request.GET.get('table', '')
+    if table_id.isascii() and table_id.isdecimal() and len(table_id) <= 18:
+        from .booking_service import bookings_for_table
+        queryset = bookings_for_table(queryset, int(table_id))
+    payment = request.GET.get('deposit_status', '')
+    if payment in ('PENDING', 'SUCCEEDED', 'FAILED', 'EXPIRED', 'CANCELLED'):
+        queryset = queryset.filter(deposit__status=payment)
+    elif payment == 'APPLIED':
+        queryset = queryset.filter(service_order__invoice__deposit_applied_amount__gt=0)
     for key,lookup in [('from','date__gte'),('to','date__lte')]:
         try:
             value=forms.DateField().clean(request.GET.get(key))
@@ -106,9 +140,11 @@ def booking_panel(request,queryset,*,customer=False):
         except ValidationError:pass
     pagination=Paginator(queryset.order_by('date','time','pk') if tab in {'today','upcoming'} else queryset.order_by('-date','-time','-pk'),15).get_page(request.GET.get('page'))
     from .booking_service import TRANSITIONS
-    rows=[{'booking':b,'transitions':[(s,Booking.Status(s).label) for s in TRANSITIONS.get(b.status,())]} for b in pagination]
+    rows=[{'booking':b, 'financials': booking_financials(b), 'transitions':[(s,Booking.Status(s).label) for s in TRANSITIONS.get(b.status,())]} for b in pagination]
     tabs=[('upcoming','Sắp tới'),('serving','Đang phục vụ'),('completed','Đã hoàn thành'),('cancelled','Đã hủy'),('history','Lịch sử')] if customer else [('today','Hôm nay'),('upcoming','Sắp tới'),('history','Lịch sử'),('cancelled','Đã hủy')]
-    return {'booking_tab':tab,'booking_tabs':tabs,'workspace_rows':rows,'booking_pagination':pagination,'booking_query':query,'booking_status':status,'booking_statuses':Booking.Status.choices}
+    return {'booking_tab':tab,'booking_tabs':tabs,'workspace_rows':rows,'booking_pagination':pagination,'booking_query':query,'booking_status':status,'booking_statuses':Booking.Status.choices,
+            'booking_tables': RestaurantTable.objects.order_by('code'),
+            'deposit_statuses': [('PENDING','Chờ thanh toán'),('SUCCEEDED','Đã thanh toán'),('FAILED','Thất bại'),('EXPIRED','Hết hạn'),('CANCELLED','Đã hủy'),('APPLIED','Đã khấu trừ')]}
 
 @require_GET
 def availability(request):

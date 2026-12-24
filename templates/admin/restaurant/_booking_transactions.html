@@ -1,0 +1,18 @@
+{% load money %}
+{% include 'shared/booking_financials.html' %}
+{% if financials.order %}
+<h2>Đơn phục vụ {{ financials.order.order_number }}</h2>
+<p>{{ financials.order.get_status_display }} · Tổng {{ financials.order.total_amount|money }} · Còn thanh toán {{ financials.balance|money }}</p>
+{% if can_view_order %}<a href="{% url 'admin_order_detail' financials.order.pk %}">Xem đơn hàng</a>{% endif %}
+<h3>Món gọi thêm</h3>
+<table><thead><tr><th>Món</th><th>Bàn</th><th>Số lượng</th><th>Thành tiền</th><th>Trạng thái</th></tr></thead><tbody>
+{% for item in financials.order.items.all %}{% if item.source != 'PREORDER' %}
+<tr><td>{{ item.item_name }}</td><td>{{ item.extras.service_table_code|default:financials.order.table.code }}</td><td>{{ item.quantity }}</td><td>{{ item.line_total|money }}</td><td>{{ item.get_kitchen_status_display }}</td></tr>
+{% endif %}{% endfor %}</tbody></table>
+{% endif %}
+<h2>Lịch sử giao dịch</h2>
+<table><thead><tr><th>Ngày giờ</th><th>Giao dịch</th><th>Trạng thái</th><th>Số tiền</th></tr></thead><tbody>
+{% for attempt in booking.deposit.attempts.all %}<tr><td>{{ attempt.created_at|date:"d/m/Y H:i" }}</td><td>Thanh toán cọc Stripe</td><td>{% if attempt.status == 'PAID' %}Đã xác minh thanh toán{% elif attempt.status == 'OPEN' or attempt.status == 'CREATING' %}Đang xử lý{% elif attempt.status == 'FAILED' %}Thất bại{% else %}Hết hạn{% endif %}</td><td>{{ financials.required|money }}</td></tr>{% endfor %}
+{% for payment in financials.invoice.payments.all %}<tr><td>{{ payment.paid_at|date:"d/m/Y H:i"|default:"Chưa xác nhận" }}</td><td>{{ payment.get_payment_method_display }}</td><td>{{ payment.get_status_display }}</td><td>{{ payment.amount|money }}</td></tr>{% endfor %}
+{% for refund in financials.invoice.recorded_refunds.all %}<tr><td>{{ refund.created_at|date:"d/m/Y H:i" }}</td><td>Hoàn tiền hóa đơn</td><td>Đã ghi nhận</td><td>{{ refund.amount|money }}</td></tr>{% endfor %}
+</tbody></table>

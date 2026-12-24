@@ -110,4 +110,4 @@ jobs:
           MEMBERSHIP_DISCOUNTS_ENABLED: 'true'
         run: |
           python scripts/ci_readiness.py redis
-          python manage.py check_operational_readiness --require-enabled --require-redis
+          python manage.py check

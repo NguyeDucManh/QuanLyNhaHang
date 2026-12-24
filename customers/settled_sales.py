@@ -1,14 +1,13 @@
 """Shared PostgreSQL settlement and transaction provenance rules."""
 from decimal import Decimal
 
-from django.conf import settings
 from django.db.models import Q, Sum
 
 from .models import Invoice, InvoiceRefund, Order
 
 
 def sales_source():
-    return 'combined' if getattr(settings, 'LOCAL_DEMO_SALES', False) else 'real'
+    return 'combined'
 
 
 def scope(queryset, *, path='order__note', source=None):
@@ -49,7 +48,7 @@ def eligible_invoices(*, require_customer=True, source=None):
 
 
 
-def recognized_revenue(days=None, *, source='real', by_day=False):
+def recognized_revenue(days=None, *, source=None, by_day=False):
     """Recognize a settled invoice once, on its paid day in the local timezone."""
     from django.db.models import Count
     from django.db.models.functions import TruncDate

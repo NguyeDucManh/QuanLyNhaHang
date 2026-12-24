@@ -122,7 +122,7 @@ def snapshot(request):
                         'available':total-len(maintenance|occupied|reserved) if access['bookings'] and access['orders'] else None,
                         'maintenance':len(maintenance)}
     if access['menu']:
-        invoices = eligible_invoices(require_customer=False, source='real').filter(
+        invoices = eligible_invoices(require_customer=False).filter(
             paid_at__date__range=period, total_amount__gt=F('refunded_total'),
         )
         actual_items = OrderItem.objects.filter(order__invoice__in=invoices).exclude(kitchen_status='CANCELLED')

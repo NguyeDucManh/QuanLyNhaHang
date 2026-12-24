@@ -120,7 +120,7 @@ try {
                     Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
             }
             if (!$cloudflared) { throw 'Install cloudflared with: winget install --id Cloudflare.cloudflared --exact' }
-            $agent = Start-Process -FilePath $cloudflared -ArgumentList @('tunnel','--metrics','127.0.0.1:20241','--url','http://127.0.0.1:8001') -WorkingDirectory $project -WindowStyle Hidden -RedirectStandardError $agentErrors -PassThru
+            $agent = Start-Process -FilePath $cloudflared -ArgumentList @('tunnel','--protocol','http2','--metrics','127.0.0.1:20241','--url','http://127.0.0.1:8001') -WorkingDirectory $project -WindowStyle Hidden -RedirectStandardError $agentErrors -PassThru
             $deadline = (Get-Date).AddSeconds(45)
             do {
                 if ($agent.HasExited) { throw 'Cloudflare Quick Tunnel exited before assigning a hostname.' }

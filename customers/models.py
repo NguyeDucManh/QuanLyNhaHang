@@ -9,6 +9,17 @@ from .payment_numbers import generate_payment_number
 from django.utils import timezone
 
 
+class AccountContact(models.Model):
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='account_contact')
+    phone = models.CharField('Số điện thoại', max_length=11, unique=True, null=True, blank=True)
+
+    class Meta:
+        constraints = [models.CheckConstraint(
+            condition=models.Q(phone__isnull=True) | models.Q(phone__regex=r'^0[1-9][0-9]{8,9}$'),
+            name='account_contact_phone_normalized',
+        )]
+
+
 class Booking(models.Model):
     online_request_key = models.UUIDField(null=True, unique=True, editable=False)
     promotion_code = models.CharField(max_length=40, blank=True, editable=False)

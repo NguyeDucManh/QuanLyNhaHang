@@ -61,6 +61,12 @@ class OrderForm(RequestForm):
     table=forms.ModelChoiceField(label='Bàn (đơn tại bàn)',queryset=RestaurantTable.objects.filter(is_active=True,area__is_active=True).exclude(status='MAINTENANCE'),required=False)
     note=forms.CharField(label='Ghi chú',widget=forms.Textarea(attrs={'rows':2}),required=False,max_length=1000)
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        from .account_identity import customer_accounts, customer_choice_label
+        self.fields['customer'].queryset = customer_accounts().select_related('employee').order_by('pk')
+        self.fields['customer'].label_from_instance = customer_choice_label
+
 
 class OrderLineForm(forms.Form):
     from .models import Topping

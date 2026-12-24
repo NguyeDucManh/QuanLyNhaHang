@@ -94,9 +94,11 @@ def login_view(request):
     from urllib.parse import urlsplit
     from django.utils.http import url_has_allowed_host_and_scheme
     from .login_workspace import WORKSPACES, request_roles, select_login_workspace
+    from .authentication import CustomerAuthenticationForm
 
     roles = request_roles(request)
-    form = AuthenticationForm(request, data=request.POST if request.method == "POST" else None)
+    login_form = CustomerAuthenticationForm if not roles or 'CUSTOMER' in roles else AuthenticationForm
+    form = login_form(request, data=request.POST if request.method == "POST" else None)
     if request.method == "POST" and form.is_valid():
         role = get_role(form.get_user())
         if roles and role not in roles:
@@ -144,12 +146,20 @@ def register(request):
         user = form.save(commit=False)
         user.is_staff = False
         user.is_superuser = False
-        with transaction.atomic():
-            user.save()
-            assign_role(user, "CUSTOMER")
-        login(request, user)
-        messages.success(request, "Chào mừng bạn đến với Smart Restaurant!")
-        return redirect("customer_home")
+        try:
+            with transaction.atomic():
+                from django.contrib.auth import get_user_model
+                from .account_identity import validate_identifiers
+                list(get_user_model().objects.select_for_update().order_by('pk'))
+                validate_identifiers(user.username, user.email, None)
+                user.save()
+                assign_role(user, "CUSTOMER")
+        except (ValidationError, IntegrityError):
+            form.add_error(None, 'Tên đăng nhập hoặc email đã được sử dụng. Vui lòng kiểm tra lại.')
+        else:
+            login(request, user)
+            messages.success(request, "Chào mừng bạn đến với Smart Restaurant!")
+            return redirect("customer_home")
     return render(request, "customer/auth/register.html", {"form": form, "page": "register"})
 
 
@@ -208,9 +218,13 @@ def profile(request):
     from .forms import AccountContactForm
     form = AccountContactForm(request.user, request.POST if request.method == 'POST' else None)
     if request.method=='POST' and form.is_valid():
-        form.save()
-        messages.success(request, 'Đã cập nhật thông tin cá nhân.')
-        return redirect('customer_profile')
+        try:
+            form.save()
+        except (ValidationError, IntegrityError):
+            form.add_error(None, 'Thông tin liên hệ bị trùng hoặc không hợp lệ. Vui lòng kiểm tra lại.')
+        else:
+            messages.success(request, 'Đã cập nhật thông tin cá nhân.')
+            return redirect('customer_profile')
     role = get_role(request.user)
     context = {'staff_page': 'profile', 'admin_page': 'personal-profile', 'profile_form': form}
     if role == 'CUSTOMER':
@@ -479,33 +493,147 @@ def account_list(request):
     from django.core.paginator import Paginator
     from .rbac import get_assigned_role
     query = request.GET.get('q', '').strip()
-    users = User.objects.prefetch_related('groups').order_by('id')
+    from .account_identity import ROLE_LABELS, phone_for, account_name, account_state
+    role_filter, status = request.GET.get('role', ''), request.GET.get('status', '')
+    users = User.objects.select_related('account_contact', 'employee').prefetch_related('groups').order_by('id')
     if query:
-        users = users.filter(Q(username__icontains=query) | Q(email__icontains=query))
+        from django.db.models import Value
+        from django.db.models.functions import Concat
+        users = users.annotate(search_name=Concat('first_name', Value(' '), 'last_name'))
+        users = users.filter(Q(username__icontains=query) | Q(email__icontains=query) | Q(search_name__icontains=query) |
+                             Q(first_name__icontains=query) | Q(last_name__icontains=query) |
+                             Q(employee__full_name__icontains=query) |
+                             Q(account_contact__phone__icontains=query) | Q(employee__phone__icontains=query))
+    if status in ('active', 'inactive'):
+        users = users.filter(is_active=status == 'active')
+    users = [user for user in users if (not role_filter or get_assigned_role(user) == role_filter)
+             and (status != 'pending' or account_state(user) == 'pending')]
+    if status == 'active':
+        users = [user for user in users if account_state(user) == 'active']
+    if status == 'inactive':
+        users = [user for user in users if account_state(user) == 'inactive']
     page = Paginator(users, 30).get_page(request.GET.get('page'))
-    rows = [{'user': user, 'role': get_assigned_role(user),
+    rows = [{'user': user, 'name': account_name(user), 'state': account_state(user),
+             'role': ROLE_LABELS.get(get_assigned_role(user), 'Chưa phân quyền'), 'phone': phone_for(user),
              'can_edit': not user.is_superuser or request.user.is_superuser} for user in page]
-    return render(request, 'admin/system/accounts.html', {'rows': rows, 'pagination': page, 'query': query, 'admin_page': 'accounts'})
+    return render(request, 'admin/system/accounts.html', {'rows': rows, 'pagination': page, 'query': query,
+        'role_filter': role_filter, 'status_filter': status, 'role_options': ROLE_LABELS.items(), 'admin_page': 'accounts'})
 
 
 @role_required('ADMIN')
 def account_edit(request, user_id):
     from django.contrib.auth.models import User
     from django.core.exceptions import ValidationError
-    from .forms import AccountRoleForm
+    from .account_forms import AccountManagementForm
     from .account_service import update_account
     from .rbac import get_assigned_role
     target = get_object_or_404(User, pk=user_id)
     if target.is_superuser and not request.user.is_superuser:
-        raise PermissionDenied('Chỉ superuser được quản lý superuser.')
-    form = AccountRoleForm(request.POST if request.method == 'POST' else None,
-                           initial={'role': get_assigned_role(target), 'is_active': target.is_active})
+        raise PermissionDenied('Chỉ quản trị viên cấp cao được quản lý tài khoản này.')
+    form = AccountManagementForm(request.POST if request.method == 'POST' else None, target=target)
     if request.method == 'POST' and form.is_valid():
         try:
-            update_account(request.user, target.pk, form.cleaned_data['role'], form.cleaned_data['is_active'])
-        except ValidationError as exc:
-            form.add_error(None, exc)
+            update_account(request.user, target.pk, form.cleaned_data['role'], form.cleaned_data['is_active'],
+                           details=None if form.legacy_role_only else form.cleaned_data)
+        except (ValidationError, IntegrityError) as exc:
+            if isinstance(exc, ValidationError) and hasattr(exc, 'error_dict'):
+                for field, errors in exc.message_dict.items():
+                    form.add_error(field if field in form.fields else None, errors)
+            else:
+                form.add_error(None, exc if isinstance(exc, ValidationError) else 'Thông tin định danh đã được sử dụng.')
         else:
-            messages.success(request, 'Đã cập nhật vai trò và trạng thái tài khoản.')
+            messages.success(request, 'Đã cập nhật thông tin tài khoản.')
             return redirect('admin_accounts')
     return render(request, 'admin/system/account-edit.html', {'form': form, 'target': target, 'admin_page': 'accounts'})
+
+
+@role_required('ADMIN')
+def account_add(request):
+    from .account_forms import AccountManagementForm
+    from .account_service import create_account
+    form = AccountManagementForm(request.POST if request.method == 'POST' else None)
+    if request.method == 'POST' and form.is_valid():
+        try:
+            target = create_account(request.user, form.cleaned_data)
+        except (ValidationError, IntegrityError) as error:
+            form.add_error(None, error if isinstance(error, ValidationError) and not hasattr(error, 'error_dict')
+                           else 'Thông tin định danh bị trùng hoặc không hợp lệ. Vui lòng kiểm tra lại.')
+        else:
+            messages.success(request, 'Đã tạo tài khoản.')
+            return redirect('admin_account_detail', user_id=target.pk)
+    return render(request, 'admin/system/account-edit.html', {'form': form, 'admin_page': 'accounts'})
+
+
+def account_target(actor, user_id):
+    from django.contrib.auth import get_user_model
+    target = get_object_or_404(get_user_model().objects.select_related('account_contact', 'employee').prefetch_related('groups'), pk=user_id)
+    if target.is_superuser and not actor.is_superuser:
+        raise PermissionDenied('Chỉ quản trị viên cấp cao được quản lý tài khoản này.')
+    return target
+
+
+@role_required('ADMIN')
+def account_detail(request, user_id):
+    from .account_identity import ROLE_LABELS, phone_for, account_name, account_state
+    from .rbac import get_assigned_role
+    target = account_target(request.user, user_id)
+    return render(request, 'admin/system/account-detail.html', {'target': target,
+        'role_label': ROLE_LABELS.get(get_assigned_role(target), 'Chưa phân quyền'),
+        'phone': phone_for(target), 'account_name': account_name(target), 'account_state': account_state(target),
+        'admin_page': 'accounts'})
+
+
+@role_required('ADMIN')
+def account_activate(request, user_id):
+    from .account_forms import AccountManagementForm
+    from .account_service import activate_account
+    target = account_target(request.user, user_id)
+    if target.has_usable_password():
+        messages.info(request, 'Tài khoản đã được kích hoạt.')
+        return redirect('admin_account_detail', user_id=target.pk)
+    form = AccountManagementForm(request.POST if request.method == 'POST' else None,
+                                 target=target, activate=True)
+    if request.method == 'POST' and form.is_valid():
+        try:
+            activate_account(request.user, target.pk, form.cleaned_data)
+        except (ValidationError, IntegrityError):
+            form.add_error(None, 'Không thể kích hoạt: thông tin định danh bị trùng, dữ liệu đã thay đổi hoặc chưa hợp lệ.')
+        else:
+            messages.success(request, 'Đã kích hoạt tài khoản trên hồ sơ hiện có; lịch sử được giữ nguyên.')
+            return redirect('admin_account_detail', user_id=target.pk)
+    return render(request, 'admin/system/account-edit.html', {'target': target, 'form': form,
+        'activation': True, 'admin_page': 'accounts'})
+
+
+@role_required('ADMIN')
+def account_password_reset(request, user_id):
+    from .account_forms import AccountPasswordForm
+    from .account_service import reset_account_password
+    from django.contrib.auth import update_session_auth_hash
+    target = account_target(request.user, user_id)
+    if not target.has_usable_password():
+        return redirect('admin_account_activate', user_id=target.pk)
+    form = AccountPasswordForm(target, request.POST if request.method == 'POST' else None)
+    if request.method == 'POST' and form.is_valid():
+        target = reset_account_password(request.user, target.pk, form.cleaned_data['new_password1'])
+        if target.pk == request.user.pk:
+            update_session_auth_hash(request, target)
+        messages.success(request, 'Đã đặt lại mật khẩu. Các phiên cũ của tài khoản sẽ hết hiệu lực.')
+        return redirect('admin_account_detail', user_id=target.pk)
+    return render(request, 'admin/system/account-edit.html', {'target': target, 'form': form,
+        'password_reset': True, 'admin_page': 'accounts'})
+
+
+@role_required('ADMIN')
+@require_POST
+def account_delete(request, user_id):
+    from .account_service import delete_account
+    account_target(request.user, user_id)
+    try:
+        removed = delete_account(request.user, user_id)
+    except ValidationError as error:
+        messages.error(request, ' '.join(error.messages))
+    else:
+        messages.success(request, 'Đã xóa tài khoản chưa có nghiệp vụ.' if removed else
+                         'Tài khoản có dữ liệu liên quan đã được ngừng hoạt động; lịch sử được giữ nguyên.')
+    return redirect('admin_accounts')

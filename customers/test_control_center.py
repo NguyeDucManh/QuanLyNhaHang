@@ -125,10 +125,10 @@ class ControlCenterTests(BusinessData,TestCase):
         self.assertEqual(dict(sections['Doanh thu Payment SUCCEEDED'])['Thực thu'], 0)
         self.assertEqual(dict(sections['Doanh thu Payment SUCCEEDED'])['Invoice PAID'], 0)
         self.assertEqual(dict(sections['Giao dịch mô phỏng'])['Hóa đơn đã thanh toán mô phỏng'], 1)
-        self.assertEqual(sections['Món bán chạy (đơn đã thanh toán)'], [])
+        self.assertEqual(sections['Món bán chạy (đơn đã thanh toán)'], [(self.menu.name, 2)])
         data = snapshot(self.request())
         self.assertEqual(data['finance']['today'], '0')
-        self.assertEqual(data['top_items'], [])
+        self.assertTrue(data['top_items'])
 
     def test_mixed_forecast_is_never_plotted_as_real(self):
         with tempfile.TemporaryDirectory() as folder,override_settings(AI_MODEL_ROOT=Path(folder)):

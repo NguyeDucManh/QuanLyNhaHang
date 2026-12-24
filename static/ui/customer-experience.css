@@ -70,7 +70,21 @@
 .dining-footer-bottom { border-top:1px solid #ffffff35;padding-top:16px;margin-top:24px; }
 .about-gallery img { display:block;width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:12px; }
 @media(max-width:760px){.dining-footer-grid{grid-template-columns:repeat(2,minmax(0,1fr));}}
-.customer-shell .dining-menu-banner { padding-block:clamp(24px,4vw,48px); }
+.customer-shell .dining-menu-banner { min-height: 120px; display: flex; align-items: center; padding-block: 18px; }
+.customer-shell .dining-menu-banner h1 { margin: 0 0 8px; font-size: clamp(26px, 2.5vw, 34px); line-height: 1.2; }
+.customer-shell .dining-menu-banner p { margin: 0; line-height: 1.5; }
+.customer-shell .dining-menu-content { padding-block: 18px 28px; }
+.customer-shell .dining-menu-content .category-links { gap: 8px; margin-block: 12px 18px; padding-bottom: 6px; }
+.customer-shell .dining-menu-content .dish-grid { gap: 20px; }
+.customer-shell:has(.dining-menu-content) .chat-launcher { position: static; width: fit-content; max-width: calc(100% - 2rem); margin: 12px 16px 12px auto; }
+@media (min-width: 1100px) {
+  .customer-shell :is(.dining-menu-banner > .container, .dining-menu-content) { width: calc(100% - 64px); max-width: 1440px; }
+}
+@media (max-width: 700px) {
+  .customer-shell .dining-menu-banner { min-height: 0; padding-block: 18px; }
+  .customer-shell .dining-menu-content { padding-block: 14px 22px; }
+  .customer-shell .dining-menu-content .dish-grid { gap: 12px; }
+}
 .dining-menu-filters { border:1px solid #e5dfd1;border-radius:12px;padding:12px;margin-block:16px; }
 .dining-menu-filters summary { cursor:pointer;font-weight:700;margin-bottom:8px; }
 .dining-menu-filters + .category-links { flex-wrap:nowrap;overflow-x:auto; }

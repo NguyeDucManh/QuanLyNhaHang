@@ -1,5 +1,10 @@
-{% extends "index.html" %}
-{% block admin_title %}Quản lý tài khoản{% endblock %}
+{% extends 'index.html' %}{% load static %}
+{% block admin_title %}{% if activation %}Kích hoạt tài khoản{% elif password_reset %}Đặt lại mật khẩu{% elif target %}Chỉnh sửa tài khoản{% else %}Thêm tài khoản{% endif %}{% endblock %}
 {% block admin_content %}
-<div class="module-heading"><h1>Vai trò / Trạng thái: {{ target.username }}</h1><a class="view-button" href="{% url 'admin_accounts' %}">Danh sách tài khoản</a></div><section class="panel" style="max-width:760px;padding:24px"><p>Email: {{ target.email }}</p><form method="post">{% csrf_token %}{{ form.non_field_errors }}{% for field in form %}<div style="margin-bottom:18px"><label for="{{ field.id_for_label }}">{{ field.label }}</label> {{ field }}{{ field.errors }}</div>{% endfor %}<button class="primary-button">Lưu vai trò / Trạng thái</button></form></section>
+<link rel="stylesheet" href="{% static 'admin/css/accounts.css' %}">
+<section class="account-manager"><header class="module-heading"><h1>{% if activation %}Kích hoạt tài khoản{% elif password_reset %}Đặt lại mật khẩu{% elif target %}Chỉnh sửa tài khoản{% else %}Thêm tài khoản{% endif %}</h1><a class="account-button secondary" href="{% url 'admin_accounts' %}">Danh sách tài khoản</a></header>
+{% if target %}<p>Tài khoản: <strong>{{ target.username }}</strong></p>{% endif %}{% include 'admin/restaurant/_messages.html' %}
+<form method="post" class="account-editor">{% csrf_token %}{{ form.non_field_errors }}
+<div class="account-form-fields">{% for field in form %}<div class="account-field">{{ field.label_tag }}{{ field }}{{ field.errors }}{% if field.help_text %}<small>{{ field.help_text|safe }}</small>{% endif %}</div>{% endfor %}</div>
+<div class="account-actions"><button class="account-button" type="submit">{% if activation %}Kích hoạt tài khoản{% elif password_reset %}Đặt lại mật khẩu{% else %}Lưu tài khoản{% endif %}</button>{% if target and not password_reset and not activation %}<a class="account-button secondary" href="{% url 'admin_account_password' target.pk %}">Đặt lại mật khẩu</a><a class="account-button secondary" href="{% url 'admin_account_detail' target.pk %}">Xem chi tiết</a>{% endif %}</div></form></section>
 {% endblock %}

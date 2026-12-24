@@ -311,9 +311,20 @@ def save_area(form):
 @transaction.atomic
 def save_table(form):
     lock_areas()
+    if not form.instance.pk and form.cleaned_data['status'] == RestaurantTable.Status.OCCUPIED:
+        raise ValidationError('Bàn mới chưa có phiên phục vụ. Hãy chọn Trống hoặc Bảo trì.')
     if form.instance.pk:
         locked_table = RestaurantTable.objects.select_for_update().get(pk=form.instance.pk)
         form.instance.qr_token = locked_table.qr_token
+        if (form.cleaned_data['status'] == RestaurantTable.Status.OCCUPIED
+                and locked_table.status != RestaurantTable.Status.OCCUPIED):
+            raise ValidationError('Trạng thái Đang sử dụng được cập nhật khi mở phiên phục vụ.')
+        if not form.cleaned_data['is_active'] or form.cleaned_data['status'] == RestaurantTable.Status.MAINTENANCE:
+            ensure_table_can_retire(locked_table)
+        elif (form.cleaned_data['area'].pk != locked_table.area_id
+              or form.cleaned_data['capacity'] < locked_table.capacity
+              or form.cleaned_data['status'] != locked_table.status):
+            ensure_table_can_retire(locked_table, action='thay đổi cấu hình')
         # Future bookings cannot become impossible due to reduced capacity/reassigned area.
         future = bookings_for_table(Booking.objects.filter(status__in=BLOCKING_STATUSES, end_time__gt=timezone.now()), form.instance.pk)
         for booking in future.select_related('table').prefetch_related('additional_tables'):
@@ -325,3 +336,72 @@ def save_table(form):
             if capacity < booking.guests:
                 raise ValidationError('Sức chứa mới không đủ cho lượt đặt đang giữ chỗ.')
     return form.save()
+
+
+def ensure_table_can_retire(table, *, action='ngừng sử dụng'):
+    from .models import Order, TableServiceRequest
+
+    bookings = bookings_for_table(Booking.objects.all(), table.pk)
+    booking = bookings.filter(status__in=BLOCKING_STATUSES).order_by(
+        '-date', '-time', '-pk',
+    ).first()
+    prefix = f'Không thể {action} bàn {table.code} vì'
+    if booking:
+        raise ValidationError(f'{prefix} bàn đang có đơn đặt bàn #{booking.pk} '
+                              f'({booking.get_status_display()}) chưa hoàn tất.')
+    order = Order.objects.filter(
+        Q(table=table) | Q(booking_id__in=bookings.values('pk')),
+    ).exclude(status=Order.Status.CANCELLED).filter(
+        Q(status__in=('PENDING', 'CONFIRMED', 'PREPARING')) | ~Q(invoice__status='PAID'),
+    ).order_by('pk').first()
+    if order:
+        raise ValidationError(f'{prefix} đơn hàng #{order.pk} chưa kết thúc hoặc chưa thanh toán.')
+    if TableServiceRequest.objects.filter(table=table, status='PENDING').exists():
+        raise ValidationError(f'{prefix} bàn có yêu cầu mở phục vụ chưa xử lý.')
+
+
+@with_actor
+@transaction.atomic
+def retire_table(pk):
+    lock_areas()
+    table = RestaurantTable.objects.select_for_update().get(pk=pk)
+    ensure_table_can_retire(table)
+    table.is_active = False
+    table.save(update_fields=['is_active', 'updated_at'])
+
+
+@with_actor
+@transaction.atomic
+def delete_table(pk):
+    from django.db.models.deletion import ProtectedError, RestrictedError
+
+    lock_areas()
+    table = RestaurantTable.objects.select_for_update().get(pk=pk)
+    ensure_table_can_retire(table, action='xóa')
+    # The many-to-many join can cascade even when other relations are protected.
+    has_references = bookings_for_table(Booking.objects.all(), pk).exists() or any(
+        relation.related_model._base_manager.filter(**{relation.field.attname: pk}).exists()
+        for relation in RestaurantTable._meta.related_objects
+        if relation.one_to_many or relation.one_to_one
+    )
+    if not has_references:
+        try:
+            with transaction.atomic():
+                table.delete()
+        except (ProtectedError, RestrictedError):
+            pass
+        else:
+            return True
+    retire_table(pk)
+    return False
+
+
+@with_actor
+@transaction.atomic
+def restore_table(pk):
+    areas = lock_areas()
+    table = RestaurantTable.objects.select_for_update().get(pk=pk)
+    if not areas[table.area_id].is_active:
+        raise ValidationError('Hãy kích hoạt khu vực trước khi khôi phục bàn.')
+    table.is_active = True
+    table.save(update_fields=['is_active', 'updated_at'])

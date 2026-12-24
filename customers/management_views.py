@@ -8,7 +8,8 @@ from django.views.decorators.http import require_POST
 from .rbac import capability_required, has_capability
 from .models import Area, RestaurantTable, Booking
 from .forms import AreaForm, RestaurantTableForm
-from .booking_service import save_area, save_table, transition_booking, TRANSITIONS
+from .booking_service import (save_area, save_table, delete_table, restore_table,
+                              ensure_table_can_retire, transition_booking, TRANSITIONS)
 
 
 def page_context(request, queryset):
@@ -35,7 +36,11 @@ def tables(request):
     from .models import Order
     from .rbac import scope_service_orders
 
-    rows = RestaurantTable.objects.select_related('area').filter(code__icontains=query).order_by('area__name', 'code')
+    inactive = request.GET.get('state') == 'inactive'
+    can_change = has_capability(request.user, 'customers.change_restauranttable')
+    rows = RestaurantTable.objects.select_related('area').filter(
+        code__icontains=query, is_active=not inactive,
+    ).order_by('area__name', 'code')
     if has_capability(request.user, 'customers.view_booking'):
         now = timezone.now()
         rows = rows.prefetch_related(Prefetch(
@@ -52,10 +57,15 @@ def tables(request):
             orders[order.table_id].append(order)
     for table in pagination:
         table.active_orders = orders[table.pk]
+        if can_change and table.is_active:
+            try:
+                ensure_table_can_retire(table, action='xóa')
+            except ValidationError as error:
+                table.delete_reason = error.messages[0]
     return render(request, 'admin/restaurant/tables.html', {
         'pagination': pagination, 'query': query, 'admin_page': 'tables',
         'can_add': has_capability(request.user, 'customers.add_restauranttable'),
-        'can_change': has_capability(request.user, 'customers.change_restauranttable'),
+        'can_change': can_change, 'inactive': inactive,
         'can_manage_table_qr': has_capability(request.user, 'customers.change_restauranttable'),
     })
 
@@ -108,6 +118,32 @@ def table_edit(request, pk):
                          permission='customers.change_restauranttable', page='tables', title='Sửa bàn', destination='admin_tables')
 
 
+@capability_required('customers.change_restauranttable')
+@require_POST
+def table_delete(request, pk):
+    get_object_or_404(RestaurantTable, pk=pk)
+    try:
+        removed = delete_table(pk)
+    except ValidationError as error:
+        messages.error(request, error.messages[0])
+    else:
+        messages.success(request, 'Đã xóa bàn.' if removed else 'Đã xóa mềm bàn và giữ lịch sử giao dịch.')
+    return redirect('admin_tables')
+
+
+@capability_required('customers.change_restauranttable')
+@require_POST
+def table_restore(request, pk):
+    get_object_or_404(RestaurantTable, pk=pk)
+    try:
+        restore_table(pk)
+    except ValidationError as error:
+        messages.error(request, error.messages[0])
+    else:
+        messages.success(request, 'Đã khôi phục bàn.')
+    return redirect('admin_tables')
+
+
 @capability_required('customers.view_booking')
 def bookings(request):
     from .booking_workspace import ManagerBookingForm,booking_panel
@@ -126,6 +162,14 @@ def bookings(request):
                 messages.success(request,'Đã tạo đặt bàn và tự gán bàn phù hợp.')
                 return redirect('admin_bookings')
     panel=booking_panel(request,Booking.objects.all())
+    if request.headers.get('X-Realtime-Partial') == '1':
+        response = render(request, 'shared/booking_panel.html', {
+            **panel, 'can_change': has_capability(request.user,'customers.change_booking'),
+            'can_open_order':has_capability(request.user,'customers.add_order') and has_capability(request.user,'customers.add_orderitem'),
+            'can_view_order':has_capability(request.user,'customers.view_order'),
+        })
+        response['Cache-Control'] = 'private, no-store'
+        return response
     upcoming=Booking.objects.select_related('user','table__area','service_order').filter(date__gt=timezone.localdate(),status__in=['PENDING','CONFIRMED','PENDING_DEPOSIT']).order_by('date','time')[:5]
     return render(request,'admin/restaurant/bookings.html',{
         **panel,'form':form,'can_add':can_add,'workspace_future':[{'booking':b,'transitions':[]} for b in upcoming],
@@ -279,8 +323,9 @@ def booking_monitor(request):
 
 @capability_required('customers.view_booking')
 def booking_detail(request, pk):
-    booking = get_object_or_404(Booking.objects.select_related('user','table__area','service_order').prefetch_related('preorder_items'), pk=pk)
-    return render(request, 'admin/restaurant/booking-detail.html', {'booking':booking,'admin_page':'bookings',
+    from .booking_workspace import booking_financials
+    booking = get_object_or_404(Booking.objects.select_related('user','table__area','service_order__invoice','deposit').prefetch_related('additional_tables','deposit__attempts','preorder_items','service_order__items','service_order__invoice__payments','service_order__invoice__recorded_refunds'), pk=pk)
+    return render(request, 'admin/restaurant/booking-detail.html', {'booking':booking,'financials':booking_financials(booking),'admin_page':'bookings',
         'can_open_order':has_capability(request.user,'customers.add_order') and has_capability(request.user,'customers.add_orderitem'),
         'can_view_order':has_capability(request.user,'customers.view_order')})
 
